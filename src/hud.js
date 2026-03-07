@@ -26,6 +26,7 @@ const UPGRADE_ICONS = Object.freeze({
   fire_rate_plus: "⚔",
   multi_shot: "✦",
   magnet: "◈",
+  bomb_restock: "⬡",
 });
 
 function clamp(value, min, max) {
@@ -72,6 +73,10 @@ function formatNumber(value) {
 
 function formatWave(value) {
   return String(Math.max(0, Math.floor(value ?? 0))).padStart(2, "0");
+}
+
+function formatGeomMultiplier(value) {
+  return Math.min(99.9, Math.max(1, Number(value) || 1)).toFixed(1);
 }
 
 function toRadians(degrees) {
@@ -178,6 +183,49 @@ function formatMaxCombo(comboCount) {
   }
 
   return `x${multiplier} / ${chain} chain`;
+}
+
+function getWaveDisplayLabel(wave) {
+  const currentWave = Math.max(0, Math.floor(wave ?? 0));
+
+  if (currentWave >= 10) {
+    return "DIMENSIONS";
+  }
+
+  if (currentWave >= 7) {
+    return "CHAOS ZONE";
+  }
+
+  if (currentWave >= 4) {
+    return "GRID ACTIVE";
+  }
+
+  return `SECTOR ${Math.max(1, currentWave)}`;
+}
+
+function getGeomMultiplier(gameState = {}) {
+  const candidates = [
+    gameState.geomMultiplier,
+    gameState.scoreMultiplier,
+    gameState.multiplier,
+    gameState.ship?.stats?.geomMultiplier,
+    gameState.ship?.stats?.scoreMultiplier,
+    gameState.ship?.stats?.multiplier,
+  ];
+
+  for (const candidate of candidates) {
+    if (typeof candidate === "number" && Number.isFinite(candidate)) {
+      return clamp(candidate, 1, 99.9);
+    }
+  }
+
+  const combo = Math.max(0, Math.floor(gameState.combo ?? 0));
+  return clamp(combo < 3 ? 1 : Math.min(4, 1 + Math.floor(combo / 3)), 1, 99.9);
+}
+
+function getBombCount(gameState = {}) {
+  const rawValue = gameState.bombs ?? gameState.ship?.stats?.bombs ?? 0;
+  return Math.max(0, Math.floor(rawValue));
 }
 
 function createTween(initialValue = 0) {
@@ -331,7 +379,7 @@ export class HUD {
       this.lastWave = 0;
     } else if (wave !== this.lastWave) {
       this.lastWave = wave;
-      this.bannerText = `SECTOR [${wave}]`;
+      this.bannerText = getWaveDisplayLabel(wave);
       this.bannerTimer = WAVE_BANNER_DURATION;
     }
 
@@ -440,6 +488,7 @@ export class HUD {
     ctx.save();
     try {
       this.safeDraw("top stats", () => this.drawTopStats(gameState));
+      this.safeDraw("bomb counter", () => this.drawBombCounter(gameState));
       this.safeDraw("hull bar", () => this.drawHullBar(gameState));
       this.safeDraw("combo", () => this.drawComboDisplay(gameState));
       this.safeDraw("score popups", () => this.drawScorePopups());
@@ -492,12 +541,21 @@ export class HUD {
     const ctx = this.ctx;
     const crystalsHeld = formatNumber(this.crystalTween.value);
     const score = formatNumber(this.scoreTween.value);
+    const geomMultiplier = getGeomMultiplier(gameState);
+    const geomMultiplierText = `x${formatGeomMultiplier(geomMultiplier)}`;
+    const geomPulse = geomMultiplier > 2
+      ? 1 + (((Math.sin(this.time * 6.8) + 1) * 0.5) * 0.1)
+      : 1;
+    const geomColor = geomMultiplier > 2 ? COLORS.combo : COLORS.accent;
     const wave = Math.max(1, Math.floor(gameState.wave ?? 1));
+    const waveLabel = getWaveDisplayLabel(wave);
+    const waveFontSize = waveLabel.length > 10 ? 20 : 24;
+    const waveSpacing = waveLabel.length > 10 ? 1.1 : 1.6;
     const leftX = 24;
     const topY = 18;
-    const leftWidth = 244;
-    const leftHeight = 88;
-    const rightWidth = 228;
+    const leftWidth = 328;
+    const leftHeight = 94;
+    const rightWidth = 252;
     const rightHeight = 74;
     const rightX = this.width - rightWidth - 24;
 
@@ -527,6 +585,21 @@ export class HUD {
       ctx.font = `500 18px ${BODY_FONT_FAMILY}`;
       ctx.fillText(score, leftX + 24, topY + 68);
 
+      ctx.textAlign = "right";
+      ctx.fillStyle = COLORS.textLow;
+      ctx.font = `500 12px ${BODY_FONT_FAMILY}`;
+      ctx.fillText("GEOM", leftX + leftWidth - 24, topY + 55);
+
+      ctx.save();
+      ctx.translate(leftX + leftWidth - 24, topY + 73);
+      ctx.scale(geomPulse, geomPulse);
+      ctx.fillStyle = geomColor;
+      ctx.shadowColor = geomColor;
+      ctx.shadowBlur = geomMultiplier > 2 ? 20 : 12;
+      ctx.font = `700 24px ${HEADER_FONT_FAMILY}`;
+      ctx.fillText(geomMultiplierText, 0, 0);
+      ctx.restore();
+
       ctx.fillStyle = COLORS.bgPanel;
       ctx.strokeStyle = rgba(COLORS.primary, 0.3);
       drawPanel(ctx, rightX, topY, rightWidth, rightHeight, 18);
@@ -539,8 +612,8 @@ export class HUD {
       drawSpacedText(ctx, "FLIGHT DECK", rightX + rightWidth - 22, topY + 14, 0.9);
 
       ctx.fillStyle = COLORS.textHigh;
-      ctx.font = `700 24px ${HEADER_FONT_FAMILY}`;
-      drawSpacedText(ctx, `SECTOR [${formatWave(wave)}]`, rightX + rightWidth - 22, topY + 38, 1.6);
+      ctx.font = `700 ${waveFontSize}px ${HEADER_FONT_FAMILY}`;
+      drawSpacedText(ctx, waveLabel, rightX + rightWidth - 22, topY + 38, waveSpacing);
 
       ctx.strokeStyle = rgba(COLORS.primary, 0.4);
       ctx.lineWidth = 1;
@@ -548,6 +621,43 @@ export class HUD {
       ctx.moveTo(rightX + 22, topY + rightHeight - 16);
       ctx.lineTo(rightX + rightWidth - 22, topY + rightHeight - 16);
       ctx.stroke();
+    } finally {
+      ctx.restore();
+    }
+  }
+
+  drawBombCounter(gameState) {
+    const ctx = this.ctx;
+    const bombs = getBombCount(gameState);
+    const panelWidth = 136;
+    const panelHeight = 58;
+    const x = 24;
+    const y = this.height - panelHeight - 24;
+    const iconColor = bombs > 0 ? COLORS.textHigh : COLORS.textLow;
+    const countColor = bombs > 0 ? COLORS.accent : COLORS.textLow;
+
+    ctx.save();
+    try {
+      ctx.fillStyle = COLORS.bgPanel;
+      ctx.strokeStyle = rgba(COLORS.primary, 0.22);
+      ctx.lineWidth = 1.2;
+      drawPanel(ctx, x, y, panelWidth, panelHeight, 18);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.textAlign = "left";
+      ctx.textBaseline = "top";
+      ctx.fillStyle = COLORS.textLow;
+      ctx.font = `500 12px ${BODY_FONT_FAMILY}`;
+      drawSpacedText(ctx, "BOMB", x + 18, y + 10, 0.8);
+
+      ctx.fillStyle = iconColor;
+      ctx.font = `700 28px ${HEADER_FONT_FAMILY}`;
+      ctx.fillText("⬡", x + 18, y + 24);
+
+      ctx.fillStyle = countColor;
+      ctx.font = `700 24px ${HEADER_FONT_FAMILY}`;
+      ctx.fillText(`x ${bombs}`, x + 54, y + 26);
     } finally {
       ctx.restore();
     }

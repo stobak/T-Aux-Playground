@@ -97,6 +97,16 @@ export const DEFAULT_UPGRADES = Object.freeze([
       ensureStat(stats, 'magnetRange', 0);
       stats.magnetRange += 90;
     }
+  ),
+  createUpgrade(
+    'bomb_restock',
+    'Bomb Restock',
+    '+1 bomb',
+    5,
+    (stats) => {
+      ensureStat(stats, 'bombs', 0);
+      stats.bombs += 1;
+    }
   )
 ]);
 

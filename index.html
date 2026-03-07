@@ -848,6 +848,43 @@
         const upgradeSystem = new UpgradeSystem();
         const waveManager = new WaveManager({ upgradeSystem });
         const savedHighScore = loadHighScore();
+        let engine = null;
+        let lastWaveForMusic = null;
+
+        function syncMusicPauseState(paused) {
+          if (typeof audio.setMusicMuted === "function") {
+            audio.setMusicMuted(Boolean(paused));
+            return;
+          }
+
+          if (typeof audio.muteMusic === "function") {
+            audio.muteMusic(Boolean(paused));
+            return;
+          }
+
+          if (paused && typeof audio.pauseMusic === "function") {
+            audio.pauseMusic();
+            return;
+          }
+
+          if (!paused && typeof audio.resumeMusic === "function") {
+            audio.resumeMusic();
+          }
+        }
+
+        function syncWaveMusic(state) {
+          const wave = Math.max(0, Math.floor(state?.wave ?? 0));
+
+          if (wave <= 0 || wave === lastWaveForMusic) {
+            return;
+          }
+
+          lastWaveForMusic = wave;
+
+          if (typeof audio.setWave === "function") {
+            audio.setWave(wave);
+          }
+        }
 
         function onGameEvent(event = {}) {
           const { type, state } = event;
@@ -856,7 +893,10 @@
 
           if (asteroidDestroyed) {
             const crystal = new Crystal(asteroid.x, asteroid.y, asteroid.crystalValue ?? 1);
-            state.crystals.push(crystal);
+
+            if (Array.isArray(state?.crystals)) {
+              state.crystals.push(crystal);
+            }
 
             if (typeof particles.spawnExplosion === "function") {
               particles.spawnExplosion(asteroid.x, asteroid.y, {
@@ -868,6 +908,18 @@
 
             if (typeof hud.addScorePopup === "function") {
               hud.addScorePopup(asteroid.x, asteroid.y, getAsteroidScoreText(asteroid), "#f0f9ff");
+            }
+
+            if (typeof renderer.addGridRipple === "function") {
+              renderer.addGridRipple(asteroid.x, asteroid.y, 30);
+            }
+
+            if (isLargeAsteroid(asteroid) && typeof engine?.triggerTimeDistortion === "function") {
+              engine.triggerTimeDistortion(0.6, 300);
+            }
+
+            if (isLargeAsteroid(asteroid) && typeof audio.setTimeScale === "function") {
+              audio.setTimeScale(0.6);
             }
 
             if (isLargeAsteroid(asteroid) && typeof renderer.shake === "function") {
@@ -903,12 +955,20 @@
             if (typeof renderer.flashDamage === "function") {
               renderer.flashDamage();
             }
+
+            if (typeof renderer.triggerChromaticAberration === "function") {
+              renderer.triggerChromaticAberration();
+            }
           }
 
           if (type === "shipDeath") {
             const ship = event.ship ?? state?.ship ?? null;
             const shipX = ship?.x ?? 0;
             const shipY = ship?.y ?? 0;
+
+            if (typeof engine?.triggerDeathSlowMo === "function") {
+              engine.triggerDeathSlowMo();
+            }
 
             if (typeof particles.spawnShipDeath === "function") {
               particles.spawnShipDeath(shipX, shipY);
@@ -924,7 +984,7 @@
           }
         }
 
-        const engine = new GameEngine({
+        engine = new GameEngine({
           width: WIDTH,
           height: HEIGHT,
           input,
@@ -933,9 +993,15 @@
           onEvent: onGameEvent,
         });
 
+        if (typeof audio.startMusic === "function") {
+          audio.startMusic();
+        }
+
         const ship = new Ship(WIDTH / 2, HEIGHT / 2);
+        ship.stats.bombs = Math.max(0, Math.floor(ship.stats.bombs ?? 0));
         engine.setState({
           ship,
+          bombs: ship.stats.bombs,
           shield: ship.shield,
           maxShield: ship.stats.shieldMax,
           paused: false,
@@ -948,6 +1014,7 @@
           engine,
           ownsLoop: false,
           stepper: "update",
+          syncWaveMusic,
           ship,
           input,
           waveManager,
@@ -970,6 +1037,7 @@
               comboTimer: 0,
               maxCombo: 0,
               crystalsHeld: 0,
+              bombs: ship.stats.bombs,
               shield: ship.shield,
               maxShield: ship.stats.shieldMax,
               gameOver: false,
@@ -984,9 +1052,11 @@
             waveManager.inIntermission = false;
             waveManager.intermissionEndsAt = 0;
             session.runHighScoreBaseline = engine.state.highScore ?? savedHighScore;
+            lastWaveForMusic = null;
             particles.clear();
             runtime.highScoreCelebrated = false;
             hideGameOverOverlay();
+            syncMusicPauseState(false);
             syncPauseOverlay(false);
           },
         };
@@ -1013,6 +1083,7 @@
               audio.stopThrust();
             }
 
+            syncMusicPauseState(state.paused);
             syncPauseOverlay(state.paused);
             return;
           }
@@ -1024,6 +1095,36 @@
           }
 
           if (state.paused) {
+            return;
+          }
+
+          if (event.code === "KeyB") {
+            const bombs = Math.max(0, Math.floor(state.bombs ?? ship.stats?.bombs ?? 0));
+
+            if (bombs > 0) {
+              event.preventDefault();
+
+              if (typeof engine.detonateBomb === "function") {
+                engine.detonateBomb();
+              }
+
+              if (typeof audio.playBomb === "function") {
+                audio.playBomb();
+              } else if (typeof audio.play === "function") {
+                audio.play("explosion", {
+                  volume: 0.28,
+                  noiseDuration: 0.58,
+                  noiseStop: 0.64,
+                  noiseStartFrequency: 880,
+                  noiseEndFrequency: 140,
+                  rumbleStart: 110,
+                  rumbleEnd: 24,
+                  rumbleDuration: 0.7,
+                  rumbleVolume: 0.22,
+                });
+              }
+            }
+
             return;
           }
 
@@ -1040,6 +1141,11 @@
                 if (appliedUpgrade?.id === "shield_plus") {
                   ship.shield = ship.stats.shieldMax;
                   engine.setState({ shield: ship.shield, maxShield: ship.stats.shieldMax });
+                }
+
+                if (appliedUpgrade?.id === "bomb_restock") {
+                  ship.stats.bombs = Math.max(0, Math.floor(ship.stats.bombs ?? 0));
+                  state.bombs = ship.stats.bombs;
                 }
 
                 if (typeof audio.play === "function") {
@@ -1115,6 +1221,9 @@
 
         if (!isPaused) {
           integrated.engine[integrated.stepper](dt);
+          if (typeof integrated.syncWaveMusic === "function") {
+            integrated.syncWaveMusic(state);
+          }
 
           if (state.ship?.active && state.ship.stats?.magnetRange > 0) {
             for (const crystal of state.crystals) {
