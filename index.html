@@ -313,6 +313,7 @@
       const hud = new HUD(canvas, { width: WIDTH, height: HEIGHT });
       const particles = new ParticleSystem({ width: WIDTH, height: HEIGHT });
       const audio = new AudioManager();
+      const HIGH_SCORE_STORAGE_KEY = "asteroid-miner-high-score";
 
       const runtime = {
         dependencies: {},
@@ -323,6 +324,74 @@
         preview: createPreviewState(),
         lastFrame: performance.now(),
       };
+
+      window.__errors = Array.isArray(window.__errors) ? window.__errors : [];
+      window.__frameCount = Number.isFinite(window.__frameCount) ? window.__frameCount : 0;
+      window.__debug = typeof window.__debug === "object" && window.__debug !== null ? window.__debug : {};
+
+      function recordRuntimeError(err) {
+        console.error("[AsteroidMiner] Game loop error:", err);
+        window.__errors = Array.isArray(window.__errors) ? window.__errors : [];
+        window.__errors.push({
+          time: Date.now(),
+          error: err?.message ?? String(err),
+          stack: err?.stack ?? null,
+        });
+      }
+
+      function loadHighScore() {
+        if (typeof window.localStorage === "undefined") {
+          return 0;
+        }
+
+        try {
+          const savedValue = window.localStorage.getItem(HIGH_SCORE_STORAGE_KEY);
+          const savedScore = Number.parseInt(savedValue ?? "", 10);
+          return Number.isFinite(savedScore) ? Math.max(0, savedScore) : 0;
+        } catch (error) {
+          console.warn("[AsteroidMiner] Failed to load high score:", error);
+          return 0;
+        }
+      }
+
+      function saveHighScore(highScore) {
+        if (typeof window.localStorage === "undefined") {
+          return false;
+        }
+
+        try {
+          window.localStorage.setItem(HIGH_SCORE_STORAGE_KEY, String(Math.max(0, highScore ?? 0)));
+          return true;
+        } catch (error) {
+          console.warn("[AsteroidMiner] Failed to save high score:", error);
+          return false;
+        }
+      }
+
+      function persistHighScoreIfNeeded(state) {
+        if (!state?.gameOver || state._highScoreSaved) {
+          return;
+        }
+
+        state.highScore = Math.max(state.highScore ?? 0, state.score ?? 0);
+        saveHighScore(state.highScore);
+        state._highScoreSaved = true;
+      }
+
+      function updateDebugTelemetry(dt, state) {
+        const ship = state?.ship ?? null;
+        window.__debug = {
+          frameCount: window.__frameCount ?? 0,
+          fps: dt > 0 ? 1 / dt : 0,
+          shipX: ship?.x ?? null,
+          shipY: ship?.y ?? null,
+          asteroids: Array.isArray(state?.asteroids) ? state.asteroids.length : 0,
+          bullets: Array.isArray(state?.bullets) ? state.bullets.length : 0,
+          score: state?.score ?? 0,
+          wave: state?.wave ?? 0,
+          errors: window.__errors?.length ?? 0,
+        };
+      }
 
       window.addEventListener("asteroid-miner:mute", (event) => {
         runtime.preview.audioMuted = event.detail.muted;
@@ -436,6 +505,7 @@
         const input = new InputHandler(window);
         const upgradeSystem = new UpgradeSystem();
         const waveManager = new WaveManager({ upgradeSystem });
+        const savedHighScore = loadHighScore();
 
         function onGameEvent(event) {
           const { type, state } = event;
@@ -477,6 +547,22 @@
               renderer.shake(8, 0.3);
             }
           }
+
+          if (type === "shipDeath") {
+            const ship = event.ship ?? state?.ship ?? null;
+            const shipX = ship?.x ?? 0;
+            const shipY = ship?.y ?? 0;
+
+            if (typeof particles.spawnShipDeath === "function") {
+              particles.spawnShipDeath(shipX, shipY);
+            }
+            if (typeof renderer.shake === "function") {
+              renderer.shake(12, 0.5);
+            }
+            if (typeof audio.playShipDeath === "function") {
+              audio.playShipDeath();
+            }
+          }
         }
 
         const engine = new GameEngine({
@@ -489,7 +575,14 @@
         });
 
         const ship = new Ship(WIDTH / 2, HEIGHT / 2);
-        engine.setState({ ship, shield: ship.shield, maxShield: ship.stats.shieldMax, paused: false });
+        engine.setState({
+          ship,
+          shield: ship.shield,
+          maxShield: ship.stats.shieldMax,
+          paused: false,
+          highScore: savedHighScore,
+          _highScoreSaved: false,
+        });
         particles.clear();
 
         const gameKeyHandler = (event) => {
@@ -547,6 +640,8 @@
               upgradePhase: false,
               upgrades: [],
               paused: false,
+              highScore: state.highScore ?? savedHighScore,
+              _highScoreSaved: false,
             });
             waveManager.wave = 0;
             waveManager.inIntermission = false;
@@ -559,16 +654,35 @@
       }
 
       function frame(now) {
+        window.__frameCount = (window.__frameCount || 0) + 1;
         const dt = Math.min((now - runtime.lastFrame) / 1000, 0.05) || 1 / 60;
         runtime.lastFrame = now;
 
-        if (runtime.mode === "game" && runtime.integrated) {
-          stepIntegratedGame(dt);
-        } else {
-          stepPreview(dt, now * 0.001);
+        try {
+          if (runtime.mode === "game" && runtime.integrated) {
+            try {
+              stepIntegratedGame(dt);
+            } catch (err) {
+              recordRuntimeError(err);
+            }
+          } else {
+            stepPreview(dt, now * 0.001);
+          }
+        } catch (err) {
+          recordRuntimeError(err);
         }
 
-        requestAnimationFrame(frame);
+        try {
+          const state =
+            runtime.mode === "game" && runtime.integrated?.engine?.state
+              ? runtime.integrated.engine.state
+              : runtime.preview;
+          updateDebugTelemetry(dt, state);
+        } catch (err) {
+          recordRuntimeError(err);
+        } finally {
+          requestAnimationFrame(frame);
+        }
       }
 
       function stepIntegratedGame(dt) {
@@ -605,6 +719,7 @@
           particles.update(dt);
         }
 
+        persistHighScoreIfNeeded(state);
         state.particles = particles.particles;
         state.audioMuted = audio.isMuted;
         state.paused = isPaused;
