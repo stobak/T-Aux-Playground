@@ -176,6 +176,29 @@ function getTrailPoint(point, fallbackX = 0, fallbackY = 0) {
   };
 }
 
+function traceDiamondPath(ctx, x, y, size, rotation = 0) {
+  const cos = Math.cos(rotation);
+  const sin = Math.sin(rotation);
+  const points = [
+    [0, -size],
+    [size * 0.8, 0],
+    [0, size],
+    [-size * 0.8, 0],
+  ];
+
+  ctx.beginPath();
+  points.forEach(([px, py], index) => {
+    const worldX = x + px * cos - py * sin;
+    const worldY = y + px * sin + py * cos;
+    if (index === 0) {
+      ctx.moveTo(worldX, worldY);
+    } else {
+      ctx.lineTo(worldX, worldY);
+    }
+  });
+  ctx.closePath();
+}
+
 function createBufferCanvas(width, height) {
   if (typeof OffscreenCanvas !== "undefined") {
     return new OffscreenCanvas(width, height);
@@ -205,7 +228,9 @@ export class Renderer {
     this.canvas.width = this.width;
     this.canvas.height = this.height;
     this.time = 0;
-    this.starLayers = this.createStarLayers(options.starDensity);
+    this._starDensity =
+      isFiniteNumber(options.starDensity) && options.starDensity > 0 ? options.starDensity : 1;
+    this.starLayers = this.createStarLayers(this._starDensity);
     this.asteroidShapes = new WeakMap();
     this.shakeX = 0;
     this.shakeY = 0;
@@ -233,6 +258,13 @@ export class Renderer {
     this._aberrationRedCtx = null;
     this._aberrationBlueCanvas = null;
     this._aberrationBlueCtx = null;
+    this._gridColumns = 0;
+    this._gridRows = 0;
+    this._gridPointCount = 0;
+    this._gridBaseX = null;
+    this._gridBaseY = null;
+    this._gridCurrentX = null;
+    this._gridCurrentY = null;
     if (this.ctx) {
       this.ctx.imageSmoothingEnabled = true;
     }
@@ -243,7 +275,7 @@ export class Renderer {
     this.height = height;
     this.canvas.width = width;
     this.canvas.height = height;
-    this.starLayers = this.createStarLayers();
+    this.starLayers = this.createStarLayers(this._starDensity);
     this._bgGradient = null;
     this._vignetteGradient = null;
     this._gradientWidth = 0;
@@ -256,6 +288,13 @@ export class Renderer {
     this._aberrationRedCtx = null;
     this._aberrationBlueCanvas = null;
     this._aberrationBlueCtx = null;
+    this._gridColumns = 0;
+    this._gridRows = 0;
+    this._gridPointCount = 0;
+    this._gridBaseX = null;
+    this._gridBaseY = null;
+    this._gridCurrentX = null;
+    this._gridCurrentY = null;
   }
 
   getContext() {
@@ -520,52 +559,275 @@ export class Renderer {
     this._aberrationBlueCtx = this._aberrationBlueCanvas?.getContext?.("2d") ?? null;
   }
 
-  createStarLayers(starDensity = 1) {
+  createStarLayers(starDensity = this._starDensity ?? 1) {
+    const density = isFiniteNumber(starDensity) && starDensity > 0 ? starDensity : 1;
+    this._starDensity = density;
     const layerSpecs = [
       {
-        count: Math.round(84 * starDensity),
+        count: Math.round(84 * density),
         size: [0.7, 1.3],
         alpha: [0.08, 0.22],
         parallax: 0.025,
-        drift: 0.1,
         color: this.palette.textLow,
         altColor: this.palette.secondaryMuted,
         glow: 3,
       },
       {
-        count: Math.round(54 * starDensity),
+        count: Math.round(54 * density),
         size: [1.1, 1.9],
         alpha: [0.18, 0.52],
         parallax: 0.06,
-        drift: 0.3,
         color: this.palette.textHigh,
         altColor: this.palette.primaryCyan,
         glow: 5,
       },
       {
-        count: Math.round(30 * starDensity),
+        count: Math.round(30 * density),
         size: [1.8, 3],
         alpha: [0.45, 0.95],
         parallax: 0.12,
-        drift: 0.8,
         color: this.palette.primaryCyan,
         altColor: this.palette.textHigh,
         glow: 7,
       },
     ];
 
-    return layerSpecs.map((spec) => ({
-      ...spec,
-      stars: Array.from({ length: spec.count }, () => ({
+    return layerSpecs.map((spec) => {
+      const stars = Array.from({ length: spec.count }, () => ({
         x: Math.random() * this.width,
         y: Math.random() * this.height,
         size: randomBetween(spec.size[0], spec.size[1]),
         alpha: randomBetween(spec.alpha[0], spec.alpha[1]),
-        twinkle: randomBetween(0.6, 2.1),
-        phase: Math.random() * TAU,
         color: Math.random() > 0.72 ? spec.altColor : spec.color,
-      })),
-    }));
+      }));
+
+      return {
+        ...spec,
+        stars,
+        buffer: this.renderStarLayerBuffer(stars),
+      };
+    });
+  }
+
+  renderStarLayerBuffer(stars = []) {
+    try {
+      const buffer = createBufferCanvas(this.width, this.height);
+      const bufferCtx = buffer?.getContext?.("2d") ?? null;
+      if (!buffer || !bufferCtx) {
+        return null;
+      }
+
+      for (const star of stars) {
+        const x = star?.x ?? 0;
+        const y = star?.y ?? 0;
+        const size = Math.max(0.6, star?.size ?? 1);
+        const color = star?.color ?? this.palette.textHigh;
+        const alpha = clamp(star?.alpha ?? 0.2, 0, 1);
+
+        bufferCtx.fillStyle = withAlpha(color, alpha * 0.18);
+        bufferCtx.beginPath();
+        bufferCtx.arc(x, y, size * 2, 0, TAU);
+        bufferCtx.fill();
+
+        bufferCtx.fillStyle = withAlpha(color, alpha);
+        bufferCtx.beginPath();
+        bufferCtx.arc(x, y, size, 0, TAU);
+        bufferCtx.fill();
+      }
+
+      return buffer;
+    } catch (error) {
+      this.logDrawError("star layer buffer", error);
+      return null;
+    }
+  }
+
+  ensureGridCache() {
+    const columns = Math.ceil(this.width / GRID_SPACING) + 2;
+    const rows = Math.ceil(this.height / GRID_SPACING) + 2;
+    const pointCount = columns * rows;
+
+    if (
+      this._gridBaseX &&
+      this._gridBaseY &&
+      this._gridCurrentX &&
+      this._gridCurrentY &&
+      this._gridColumns === columns &&
+      this._gridRows === rows &&
+      this._gridPointCount === pointCount
+    ) {
+      return;
+    }
+
+    this._gridColumns = columns;
+    this._gridRows = rows;
+    this._gridPointCount = pointCount;
+    this._gridBaseX = new Float64Array(pointCount);
+    this._gridBaseY = new Float64Array(pointCount);
+    this._gridCurrentX = new Float64Array(pointCount);
+    this._gridCurrentY = new Float64Array(pointCount);
+
+    let index = 0;
+    for (let row = 0; row < rows; row += 1) {
+      const baseY = row * GRID_SPACING - GRID_SPACING;
+      for (let column = 0; column < columns; column += 1) {
+        this._gridBaseX[index] = column * GRID_SPACING - GRID_SPACING;
+        this._gridBaseY[index] = baseY;
+        index += 1;
+      }
+    }
+
+    this._gridCurrentX.set(this._gridBaseX);
+    this._gridCurrentY.set(this._gridBaseY);
+  }
+
+  collectGridEntities(gameState = {}) {
+    const entities = [];
+
+    if (gameState?.ship?.active !== false && isFiniteNumber(gameState?.ship?.x) && isFiniteNumber(gameState?.ship?.y)) {
+      entities.push(gameState.ship);
+    }
+
+    if (!Array.isArray(gameState?.asteroids)) {
+      return entities;
+    }
+
+    for (const asteroid of gameState.asteroids) {
+      if (!asteroid || asteroid.active === false) {
+        continue;
+      }
+
+      if (!isFiniteNumber(asteroid.x) || !isFiniteNumber(asteroid.y)) {
+        continue;
+      }
+
+      entities.push(asteroid);
+    }
+
+    return entities;
+  }
+
+  applyEntityGridOffsets(entities = []) {
+    const baseX = this._gridBaseX;
+    const baseY = this._gridBaseY;
+    const currentX = this._gridCurrentX;
+    const currentY = this._gridCurrentY;
+    const columns = this._gridColumns;
+    const rows = this._gridRows;
+
+    if (!baseX || !baseY || !currentX || !currentY || columns <= 0 || rows <= 0) {
+      return;
+    }
+
+    for (const entity of entities) {
+      const entityX = entity?.x;
+      const entityY = entity?.y;
+      if (!isFiniteNumber(entityX) || !isFiniteNumber(entityY)) {
+        continue;
+      }
+
+      const minColumn = clamp(
+        Math.floor((entityX - GRID_PULL_RADIUS + GRID_SPACING) / GRID_SPACING),
+        0,
+        columns - 1
+      );
+      const maxColumn = clamp(
+        Math.ceil((entityX + GRID_PULL_RADIUS + GRID_SPACING) / GRID_SPACING),
+        0,
+        columns - 1
+      );
+      const minRow = clamp(
+        Math.floor((entityY - GRID_PULL_RADIUS + GRID_SPACING) / GRID_SPACING),
+        0,
+        rows - 1
+      );
+      const maxRow = clamp(
+        Math.ceil((entityY + GRID_PULL_RADIUS + GRID_SPACING) / GRID_SPACING),
+        0,
+        rows - 1
+      );
+
+      for (let row = minRow; row <= maxRow; row += 1) {
+        const rowOffset = row * columns;
+
+        for (let column = minColumn; column <= maxColumn; column += 1) {
+          const index = rowOffset + column;
+          const dx = entityX - baseX[index];
+          const dy = entityY - baseY[index];
+          const distance = Math.hypot(dx, dy);
+          if (!distance || distance > GRID_PULL_RADIUS) {
+            continue;
+          }
+
+          const pull = (1 - distance / GRID_PULL_RADIUS) * GRID_MAX_DISPLACEMENT;
+          currentX[index] += (dx / distance) * pull;
+          currentY[index] += (dy / distance) * pull;
+        }
+      }
+    }
+  }
+
+  applyRippleGridOffsets() {
+    if (!Array.isArray(this._gridRipples) || this._gridRipples.length === 0) {
+      return;
+    }
+
+    const baseX = this._gridBaseX;
+    const baseY = this._gridBaseY;
+    const currentX = this._gridCurrentX;
+    const currentY = this._gridCurrentY;
+    if (!baseX || !baseY || !currentX || !currentY) {
+      return;
+    }
+
+    for (const ripple of this._gridRipples) {
+      const rippleX = ripple?.x;
+      const rippleY = ripple?.y;
+      if (!isFiniteNumber(rippleX) || !isFiniteNumber(rippleY)) {
+        continue;
+      }
+
+      const age = ripple.age ?? 0;
+      const duration = ripple.duration ?? GRID_RIPPLE_DURATION;
+      const amplitude = ripple.amplitude ?? GRID_RIPPLE_AMPLITUDE;
+      const frequency = ripple.frequency ?? GRID_RIPPLE_FREQUENCY;
+      const decay = 1 - clamp(age / duration, 0, 1);
+
+      for (let index = 0; index < this._gridPointCount; index += 1) {
+        const dx = baseX[index] - rippleX;
+        const dy = baseY[index] - rippleY;
+        const distance = Math.hypot(dx, dy) || 1;
+        const wave = Math.sin(distance * frequency - age * 16);
+        const displacement = amplitude * wave * decay;
+
+        currentX[index] += (dx / distance) * displacement;
+        currentY[index] += (dy / distance) * displacement;
+      }
+    }
+  }
+
+  clampGridOffsets() {
+    const baseX = this._gridBaseX;
+    const baseY = this._gridBaseY;
+    const currentX = this._gridCurrentX;
+    const currentY = this._gridCurrentY;
+    if (!baseX || !baseY || !currentX || !currentY) {
+      return;
+    }
+
+    const maxOffset = GRID_MAX_DISPLACEMENT + GRID_RIPPLE_AMPLITUDE;
+    for (let index = 0; index < this._gridPointCount; index += 1) {
+      const dx = currentX[index] - baseX[index];
+      const dy = currentY[index] - baseY[index];
+      const distance = Math.hypot(dx, dy);
+      if (distance <= maxOffset || distance === 0) {
+        continue;
+      }
+
+      const scale = maxOffset / distance;
+      currentX[index] = baseX[index] + dx * scale;
+      currentY[index] = baseY[index] + dy * scale;
+    }
   }
 
   draw(gameState = {}, dt = 1 / 60) {
@@ -769,18 +1031,20 @@ export class Renderer {
     ctx.save();
     try {
       for (const layer of this.starLayers) {
-        for (const star of layer.stars) {
-          const x = wrap(star.x - offsetX * layer.parallax + this.time * layer.drift, this.width);
-          const y = wrap(star.y - offsetY * layer.parallax * 0.72, this.height);
-          const alpha = clamp(star.alpha * (0.78 + Math.sin(this.time * star.twinkle + star.phase) * 0.22), 0, 1);
+        const buffer = layer?.buffer;
+        const layerWidth = buffer?.width ?? this.width;
+        const layerHeight = buffer?.height ?? this.height;
+        if (!buffer || layerWidth <= 0 || layerHeight <= 0) {
+          continue;
+        }
 
-          ctx.globalAlpha = alpha;
-          ctx.shadowBlur = star.size * layer.glow;
-          ctx.shadowColor = star.color;
-          ctx.fillStyle = star.color;
-          ctx.beginPath();
-          ctx.arc(x, y, star.size, 0, TAU);
-          ctx.fill();
+        const drawX = -wrap(offsetX * (layer.parallax ?? 0), layerWidth);
+        const drawY = -wrap(offsetY * (layer.parallax ?? 0) * 0.72, layerHeight);
+
+        for (let x = drawX; x < this.width; x += layerWidth) {
+          for (let y = drawY; y < this.height; y += layerHeight) {
+            ctx.drawImage(buffer, x, y, layerWidth, layerHeight);
+          }
         }
       }
     } finally {
@@ -790,28 +1054,24 @@ export class Renderer {
 
   drawReactiveGrid(gameState = {}) {
     const { ctx } = this;
-    const columns = Math.ceil(this.width / GRID_SPACING) + 2;
-    const rows = Math.ceil(this.height / GRID_SPACING) + 2;
-    const points = Array.from({ length: rows }, () => []);
-    const entities = [];
+    this.ensureGridCache();
 
-    if (gameState?.ship?.active !== false && isFiniteNumber(gameState?.ship?.x) && isFiniteNumber(gameState?.ship?.y)) {
-      entities.push(gameState.ship);
+    const columns = this._gridColumns;
+    const rows = this._gridRows;
+    const pointCount = this._gridPointCount;
+    const baseX = this._gridBaseX;
+    const baseY = this._gridBaseY;
+    const currentX = this._gridCurrentX;
+    const currentY = this._gridCurrentY;
+    if (!baseX || !baseY || !currentX || !currentY || columns <= 0 || rows <= 0) {
+      return;
     }
 
-    if (Array.isArray(gameState?.asteroids)) {
-      for (const asteroid of gameState.asteroids) {
-        if (!asteroid || asteroid.active === false) {
-          continue;
-        }
-
-        if (!isFiniteNumber(asteroid.x) || !isFiniteNumber(asteroid.y)) {
-          continue;
-        }
-
-        entities.push(asteroid);
-      }
-    }
+    currentX.set(baseX);
+    currentY.set(baseY);
+    this.applyEntityGridOffsets(this.collectGridEntities(gameState));
+    this.applyRippleGridOffsets();
+    this.clampGridOffsets();
 
     ctx.save();
     try {
@@ -821,70 +1081,30 @@ export class Renderer {
       ctx.shadowColor = withAlpha("#003333", 0.75);
       ctx.shadowBlur = 6;
 
+      ctx.beginPath();
       for (let row = 0; row < rows; row += 1) {
-        const baseY = row * GRID_SPACING - GRID_SPACING;
+        const rowOffset = row * columns;
+        ctx.moveTo(currentX[rowOffset], currentY[rowOffset]);
 
-        for (let column = 0; column < columns; column += 1) {
-          const baseX = column * GRID_SPACING - GRID_SPACING;
-          const offset = this.getGridPointOffset(baseX, baseY, entities);
-          points[row][column] = {
-            x: baseX + offset.x,
-            y: baseY + offset.y,
-          };
+        for (let column = 1; column < columns; column += 1) {
+          const index = rowOffset + column;
+          ctx.lineTo(currentX[index], currentY[index]);
         }
-      }
-
-      for (let row = 0; row < rows; row += 1) {
-        ctx.beginPath();
-
-        for (let column = 0; column < columns; column += 1) {
-          const point = points[row]?.[column];
-          if (!point) {
-            continue;
-          }
-
-          if (column === 0) {
-            ctx.moveTo(point.x, point.y);
-          } else {
-            ctx.lineTo(point.x, point.y);
-          }
-        }
-
-        ctx.stroke();
       }
 
       for (let column = 0; column < columns; column += 1) {
-        ctx.beginPath();
+        ctx.moveTo(currentX[column], currentY[column]);
 
-        for (let row = 0; row < rows; row += 1) {
-          const point = points[row]?.[column];
-          if (!point) {
-            continue;
-          }
-
-          if (row === 0) {
-            ctx.moveTo(point.x, point.y);
-          } else {
-            ctx.lineTo(point.x, point.y);
-          }
+        for (let row = 1; row < rows; row += 1) {
+          const index = row * columns + column;
+          ctx.lineTo(currentX[index], currentY[index]);
         }
-
-        ctx.stroke();
       }
+      ctx.stroke();
 
       ctx.shadowBlur = 0;
-      for (const row of points) {
-        if (!Array.isArray(row)) {
-          continue;
-        }
-
-        for (const point of row) {
-          if (!point) {
-            continue;
-          }
-
-          ctx.fillRect(point.x - 0.6, point.y - 0.6, 1.2, 1.2);
-        }
+      for (let index = 0; index < pointCount; index += 1) {
+        ctx.fillRect(currentX[index] - 0.6, currentY[index] - 0.6, 1.2, 1.2);
       }
     } finally {
       ctx.restore();
@@ -1336,75 +1556,109 @@ export class Renderer {
   drawBullets(bullets) {
     const { ctx } = this;
 
-    for (const bullet of bullets) {
-      let saved = false;
-      try {
-        if (!bullet || bullet.active === false) {
-          continue;
-        }
+    if (!Array.isArray(bullets) || bullets.length === 0) {
+      return;
+    }
 
-        // Track trail history (6 positions)
-        if (!bullet._trail) bullet._trail = [];
-        bullet._trail.push({ x: bullet.x, y: bullet.y });
-        if (bullet._trail.length > 6) bullet._trail.shift();
+    const heads = [];
+    let hasTrails = false;
 
-        const radius = bullet.radius ?? 2.8;
+    ctx.save();
+    try {
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.lineWidth = 2.4;
+      ctx.strokeStyle = withAlpha(this.palette.primaryCyan, 0.52);
+      ctx.beginPath();
 
-        ctx.save();
-        saved = true;
-
-        // Draw trail segments (fading, tapering)
-        if (bullet._trail.length > 1) {
-          for (let i = 0; i < bullet._trail.length - 1; i++) {
-            const t = i / bullet._trail.length;
-            const alpha = t * 0.7;
-            const width = radius * (0.3 + t * 0.7);
-            const p0 = bullet._trail[i];
-            const p1 = bullet._trail[i + 1];
-            ctx.strokeStyle = withAlpha(this.palette.primaryCyan, alpha);
-            ctx.lineWidth = width;
-            ctx.lineCap = "round";
-            ctx.shadowColor = this.palette.primaryCyan;
-            ctx.shadowBlur = 12 * t;
-            ctx.beginPath();
-            ctx.moveTo(p0.x, p0.y);
-            ctx.lineTo(p1.x, p1.y);
-            ctx.stroke();
+      for (const bullet of bullets) {
+        try {
+          if (!bullet || bullet.active === false) {
+            continue;
           }
-        }
 
-        // Draw bullet head (bright dot with glow)
-        ctx.shadowColor = this.palette.primaryCyan;
-        ctx.shadowBlur = 20;
-        ctx.fillStyle = this.palette.textHigh;
-        ctx.beginPath();
-        ctx.arc(bullet.x ?? 0, bullet.y ?? 0, radius * 1.3, 0, TAU);
-        ctx.fill();
+          const x = isFiniteNumber(bullet.x) ? bullet.x : 0;
+          const y = isFiniteNumber(bullet.y) ? bullet.y : 0;
+          const radius = bullet.radius ?? 2.8;
+          if (!Array.isArray(bullet._trail)) {
+            bullet._trail = [];
+          }
 
-        // Extra glow pass
-        ctx.globalCompositeOperation = "lighter";
-        ctx.fillStyle = withAlpha(this.palette.primaryCyan, 0.4);
-        ctx.beginPath();
-        ctx.arc(bullet.x ?? 0, bullet.y ?? 0, radius * 2.5, 0, TAU);
-        ctx.fill();
-        ctx.globalCompositeOperation = "source-over";
-      } catch (error) {
-        this.logDrawError("bullet", error);
-      } finally {
-        if (saved) {
-          ctx.restore();
+          const lastPoint = bullet._trail[bullet._trail.length - 1];
+          if (!lastPoint || lastPoint.x !== x || lastPoint.y !== y) {
+            bullet._trail.push({ x, y });
+            while (bullet._trail.length > 6) {
+              bullet._trail.shift();
+            }
+          }
+
+          if (bullet._trail.length > 1) {
+            const startIndex = Math.max(0, bullet._trail.length - 4);
+            const startPoint = bullet._trail[startIndex];
+            ctx.moveTo(startPoint?.x ?? x, startPoint?.y ?? y);
+            for (let index = startIndex + 1; index < bullet._trail.length; index += 1) {
+              const point = bullet._trail[index];
+              ctx.lineTo(point?.x ?? x, point?.y ?? y);
+            }
+            hasTrails = true;
+          } else {
+            const vx = bullet.vx ?? 0;
+            const vy = bullet.vy ?? 0;
+            const speed = Math.hypot(vx, vy);
+            if (speed > 0.01) {
+              const tailLength = Math.max(radius * 2.2, Math.min(14, speed * 0.02));
+              ctx.moveTo(x - (vx / speed) * tailLength, y - (vy / speed) * tailLength);
+              ctx.lineTo(x, y);
+              hasTrails = true;
+            }
+          }
+
+          heads.push({ x, y, radius });
+        } catch (error) {
+          this.logDrawError("bullet batch item", error);
         }
       }
+
+      if (hasTrails) {
+        ctx.globalCompositeOperation = "lighter";
+        ctx.stroke();
+      }
+
+      if (heads.length > 0) {
+        ctx.globalCompositeOperation = "lighter";
+        ctx.fillStyle = withAlpha(this.palette.primaryCyan, 0.22);
+        ctx.beginPath();
+        for (const head of heads) {
+          ctx.moveTo(head.x + head.radius * 2.2, head.y);
+          ctx.arc(head.x, head.y, head.radius * 2.2, 0, TAU);
+        }
+        ctx.fill();
+
+        ctx.globalCompositeOperation = "source-over";
+        ctx.fillStyle = this.palette.textHigh;
+        ctx.beginPath();
+        for (const head of heads) {
+          ctx.moveTo(head.x + head.radius * 1.2, head.y);
+          ctx.arc(head.x, head.y, head.radius * 1.2, 0, TAU);
+        }
+        ctx.fill();
+      }
+    } finally {
+      ctx.restore();
     }
   }
 
   drawParticles(particles, combo = 0) {
     const { ctx } = this;
     const comboActive = combo >= 3;
-    this._particleGlowBudget = 8; // max particles with shadowBlur per frame
+    const batches = {
+      streak: [],
+      ring: [],
+      diamond: [],
+      glow: [],
+    };
 
     for (const particle of particles) {
-      let saved = false;
       try {
         if (!particle || particle.active === false) {
           continue;
@@ -1413,6 +1667,10 @@ export class Renderer {
         const maxLife = Math.max(0.0001, particle.maxLife ?? particle.life ?? 1);
         const lifeRatio = clamp((particle.life ?? maxLife) / maxLife, 0, 1);
         const alpha = clamp((particle.alpha ?? 1) * lifeRatio, 0, 1);
+        if (alpha <= 0) {
+          continue;
+        }
+
         const size = (particle.size ?? 2.5) * (0.45 + (1 - lifeRatio) * 0.9);
         let fillColor = particle.color ?? this.palette.primaryCyan;
         let glowColor = particle.glowColor ?? particle.color ?? this.palette.primaryCyan;
@@ -1426,50 +1684,101 @@ export class Renderer {
           glowColor = mixColors(glowColor, this.palette.comboMagenta, Math.min(0.85, blend + 0.12));
         }
 
-        ctx.save();
-        saved = true;
-        ctx.translate(particle.x ?? 0, particle.y ?? 0);
-        ctx.rotate(particle.rotation ?? 0);
-        ctx.globalAlpha = alpha;
-        // Performance: only blur first 8 particles per frame, rest draw without glow
-        if (this._particleGlowBudget > 0 && (particle.glow ?? 0) > 0) {
-          ctx.shadowColor = glowColor;
-          ctx.shadowBlur = Math.min(particle.glow ?? 12, 20);
-          this._particleGlowBudget--;
-        } else {
-          ctx.shadowBlur = 0;
-        }
-        ctx.fillStyle = fillColor;
-        ctx.strokeStyle = fillColor;
-        ctx.lineWidth = particle.lineWidth ?? 1.2;
+        const shape =
+          particle.shape === "streak" || particle.shape === "ring" || particle.shape === "diamond"
+            ? particle.shape
+            : "glow";
 
-        if (particle.shape === "streak") {
-          const trail = particle.length ?? Math.max(4, size * 2.8);
-          const angle = Math.atan2(particle.vy ?? 0, particle.vx ?? 0);
-          ctx.rotate(angle);
-          ctx.beginPath();
-          ctx.moveTo(-trail, 0);
-          ctx.lineTo(0, 0);
-          ctx.stroke();
-        } else if (particle.shape === "ring") {
-          ctx.beginPath();
-          ctx.arc(0, 0, size * 1.5, 0, TAU);
-          ctx.stroke();
-        } else if (particle.shape === "diamond") {
-          drawDiamond(ctx, size);
-          ctx.fill();
-        } else {
-          ctx.beginPath();
-          ctx.arc(0, 0, size, 0, TAU);
-          ctx.fill();
-        }
+        batches[shape].push({
+          x: particle.x ?? 0,
+          y: particle.y ?? 0,
+          alpha,
+          size,
+          fillColor,
+          glowColor,
+          rotation: normalizeRotation(particle.rotation),
+          lineWidth: particle.lineWidth ?? 1.2,
+          length: particle.length ?? Math.max(4, size * 2.8),
+          angle: normalizeRotation(particle.rotation) + Math.atan2(particle.vy ?? 0, particle.vx ?? 0),
+        });
       } catch (error) {
-        this.logDrawError("particle", error);
-      } finally {
-        if (saved) {
-          ctx.restore();
+        this.logDrawError("particle batch item", error);
+      }
+    }
+
+    ctx.save();
+    try {
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+
+      for (const shape of ["streak", "ring", "diamond", "glow"]) {
+        for (const particle of batches[shape]) {
+          ctx.globalAlpha = particle.alpha;
+
+          if (shape === "streak") {
+            ctx.strokeStyle = particle.fillColor;
+            ctx.lineWidth = particle.lineWidth;
+            ctx.beginPath();
+            ctx.moveTo(
+              particle.x - Math.cos(particle.angle) * particle.length,
+              particle.y - Math.sin(particle.angle) * particle.length
+            );
+            ctx.lineTo(particle.x, particle.y);
+            ctx.stroke();
+          } else if (shape === "ring") {
+            ctx.strokeStyle = particle.fillColor;
+            ctx.lineWidth = particle.lineWidth;
+            ctx.beginPath();
+            ctx.arc(particle.x, particle.y, particle.size * 1.5, 0, TAU);
+            ctx.stroke();
+          } else if (shape === "diamond") {
+            ctx.fillStyle = particle.fillColor;
+            traceDiamondPath(ctx, particle.x, particle.y, particle.size, particle.rotation);
+            ctx.fill();
+          } else {
+            ctx.fillStyle = particle.fillColor;
+            ctx.beginPath();
+            ctx.arc(particle.x, particle.y, particle.size, 0, TAU);
+            ctx.fill();
+          }
         }
       }
+
+      ctx.globalCompositeOperation = "lighter";
+      for (const shape of ["streak", "ring", "diamond", "glow"]) {
+        for (const particle of batches[shape]) {
+          ctx.globalAlpha = particle.alpha * 0.2;
+
+          if (shape === "streak") {
+            ctx.strokeStyle = particle.glowColor;
+            ctx.lineWidth = particle.lineWidth * 1.6;
+            ctx.beginPath();
+            ctx.moveTo(
+              particle.x - Math.cos(particle.angle) * particle.length * 2,
+              particle.y - Math.sin(particle.angle) * particle.length * 2
+            );
+            ctx.lineTo(particle.x, particle.y);
+            ctx.stroke();
+          } else if (shape === "ring") {
+            ctx.strokeStyle = particle.glowColor;
+            ctx.lineWidth = Math.max(1, particle.lineWidth * 1.6);
+            ctx.beginPath();
+            ctx.arc(particle.x, particle.y, particle.size * 3, 0, TAU);
+            ctx.stroke();
+          } else if (shape === "diamond") {
+            ctx.fillStyle = particle.glowColor;
+            traceDiamondPath(ctx, particle.x, particle.y, particle.size * 2, particle.rotation);
+            ctx.fill();
+          } else {
+            ctx.fillStyle = particle.glowColor;
+            ctx.beginPath();
+            ctx.arc(particle.x, particle.y, particle.size * 2, 0, TAU);
+            ctx.fill();
+          }
+        }
+      }
+    } finally {
+      ctx.restore();
     }
   }
 
