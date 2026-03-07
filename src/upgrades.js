@@ -70,13 +70,12 @@ export const DEFAULT_UPGRADES = Object.freeze([
     }
   ),
   createUpgrade(
-    'cargo_plus',
-    'Cargo Racks',
-    '+10 cargo capacity',
+    'hull_plating',
+    'Hull Plating',
+    '+15% damage reduction up to 60%',
     3,
     (stats) => {
-      ensureStat(stats, 'cargoCapacity', 10);
-      stats.cargoCapacity += 10;
+      stats.damageReduction = Math.min(0.6, (stats.damageReduction ?? 0) + 0.15);
     }
   ),
   createUpgrade(

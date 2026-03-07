@@ -5,6 +5,8 @@ const BULLET_RADIUS = 3;
 const BULLET_LIFESPAN = 2;
 const DEFAULT_BACK_THRUST_MULTIPLIER = 0.6;
 const DEFAULT_SPREAD_RADIANS = 0.18;
+const INVINCIBILITY_DURATION = 1.5;
+const DAMAGE_FLASH_DURATION = 0.2;
 
 export class Bullet extends Entity {
   constructor(x, y, rotation, speed, inheritedVelocity = null) {
@@ -48,10 +50,18 @@ export class Ship extends Entity {
     this.shield = options.shield ?? this.stats.shieldMax;
     this.fireCooldown = 0;
     this.thrusting = false;
+    this.invincibleTimer = 0;
+    this.damageFlashTimer = 0;
+  }
+
+  get isInvincible() {
+    return this.invincibleTimer > 0;
   }
 
   update(dt, input = null) {
     this.fireCooldown = Math.max(0, this.fireCooldown - dt);
+    this.invincibleTimer = Math.max(0, this.invincibleTimer - dt);
+    this.damageFlashTimer = Math.max(0, this.damageFlashTimer - dt);
 
     const controls = this.resolveControls(input);
     const spawnedBullets = [];
@@ -135,7 +145,20 @@ export class Ship extends Entity {
   }
 
   takeDamage(amount = 0) {
-    this.shield = Math.max(0, this.shield - Math.max(0, amount));
+    if (!this.active) {
+      return this.shield;
+    }
+
+    const reduced = amount * (1 - (this.stats.damageReduction ?? 0));
+    const appliedDamage = Math.max(0, reduced);
+
+    if (appliedDamage === 0) {
+      return this.shield;
+    }
+
+    this.shield = Math.max(0, this.shield - appliedDamage);
+    this.invincibleTimer = INVINCIBILITY_DURATION;
+    this.damageFlashTimer = DAMAGE_FLASH_DURATION;
 
     if (this.shield <= 0) {
       this.active = false;
@@ -151,6 +174,8 @@ export class Ship extends Entity {
     this.vy = 0;
     this.shield = this.stats.shieldMax;
     this.fireCooldown = 0;
+    this.invincibleTimer = 0;
+    this.damageFlashTimer = 0;
     this.active = true;
   }
 

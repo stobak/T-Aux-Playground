@@ -47,7 +47,11 @@ export class WaveManager {
       return [];
     }
 
-    if (this.inIntermission && nowInSeconds() >= this.intermissionEndsAt) {
+    if (
+      this.inIntermission
+      && gameState.upgradePhase !== true
+      && nowInSeconds() >= this.intermissionEndsAt
+    ) {
       gameState.upgradePhase = false;
       gameState.upgrades = [];
       return this.startWave(gameState, this.wave + 1);

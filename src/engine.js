@@ -2,6 +2,11 @@ const DEFAULT_WIDTH = 1024;
 const DEFAULT_HEIGHT = 768;
 const DEFAULT_FIXED_TIMESTEP = 1 / 60;
 const DEFAULT_MAX_FRAME_TIME = 0.25;
+const ASTEROID_SCORE_VALUES = Object.freeze({
+  small: 25,
+  medium: 50,
+  large: 100,
+});
 
 export class Entity {
   constructor(x = 0, y = 0, radius = 0) {
@@ -241,20 +246,25 @@ export class GameEngine {
         }
 
         bullet.active = false;
+        let destroyed = false;
 
         if (typeof asteroid.takeDamage === "function") {
           const result = asteroid.takeDamage(bullet.damage ?? 1, bullet);
           if (result?.fragments?.length > 0) {
-            state.asteroids.push(...result.fragments);
+            asteroids.push(...result.fragments);
           }
-
-
+          destroyed = Boolean(result?.destroyed);
         } else if (typeof asteroid.health === "number") {
           asteroid.health -= bullet.damage ?? 1;
 
           if (asteroid.health <= 0) {
             asteroid.active = false;
+            destroyed = true;
           }
+        }
+
+        if (destroyed) {
+          this.state.score += ASTEROID_SCORE_VALUES[asteroid.size] ?? 0;
         }
 
         this.emit("asteroidHit", { asteroid, bullet });
@@ -266,20 +276,22 @@ export class GameEngine {
       return;
     }
 
-    for (const asteroid of asteroids) {
-      if (!asteroid.active || !GameEngine.checkCollision(ship, asteroid)) {
-        continue;
-      }
+    if (!ship.isInvincible) {
+      for (const asteroid of asteroids) {
+        if (!asteroid.active || !GameEngine.checkCollision(ship, asteroid)) {
+          continue;
+        }
 
-      const damage = asteroid.contactDamage ?? asteroid.damage ?? 10;
-      ship.takeDamage(damage);
-      this.state.shield = ship.shield;
+        const damage = asteroid.contactDamage ?? asteroid.damage ?? 10;
+        ship.takeDamage(damage);
+        this.state.shield = ship.shield;
 
-      this.emit("shipHit", { ship, asteroid, damage });
+        this.emit("shipHit", { ship, asteroid, damage });
 
-      if (!ship.active) {
-        this.state.gameOver = true;
-        return;
+        if (!ship.active) {
+          this.state.gameOver = true;
+          return;
+        }
       }
     }
 
