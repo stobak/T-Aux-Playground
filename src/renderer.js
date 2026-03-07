@@ -1,6 +1,6 @@
 const TAU = Math.PI * 2;
 
-const DEFAULT_PALETTE = {
+const VOID_NEON_PALETTE = Object.freeze({
   primaryCyan: "#00F0FF",
   accentGold: "#FFD700",
   dangerRed: "#FF3E3E",
@@ -10,42 +10,56 @@ const DEFAULT_PALETTE = {
   secondaryMuted: "#1A2B3C",
   textHigh: "#F0F9FF",
   textLow: "#6B8BA4",
-  cyan: "#00F0FF",
-  cyanSoft: "#F0F9FF",
-  gold: "#FFD700",
-  goldSoft: "#F0F9FF",
-  asteroid: "#6B8BA4",
-  asteroidFill: "#1A2B3C",
-  explosion: "#FF3E3E",
-  explosionSoft: "#FFD700",
-};
-
-const GRID_SPACING = 70;
-const GRID_PULL_RADIUS = 80;
-const GRID_MAX_DISPLACEMENT = 20;
-const GRID_RIPPLE_AMPLITUDE = 50;
-const GRID_RIPPLE_FREQUENCY = 0.05;
-const GRID_RIPPLE_DURATION = 0.5;
-const ENTITY_GLOW_BLUR = 15;
-const SHIP_NEON = "#00FFFF";
-const BULLET_NEON = "#00FFFF";
-const ASTEROID_NEON = Object.freeze({
-  large: "#FF00FF",
-  medium: "#FF8C00",
-  small: "#00FF00",
 });
+
+const INSTANCE_LIMITS = Object.freeze({
+  bullets: 500,
+  asteroids: 100,
+  crystals: 50,
+  particles: 350,
+  ship: 1,
+});
+
+const GRID_SPACING = 64;
+const GRID_PULL_RADIUS = 160;
+const GRID_MAX_ENTITIES = 64;
+const GRID_MAX_RIPPLES = 16;
+const GRID_RIPPLE_AMPLITUDE = 50;
+const GRID_RIPPLE_DURATION = 0.5;
+const GRID_RIPPLE_FREQUENCY = 0.08;
+
+const STAR_COUNT = 220;
+const NEBULA_COUNT = 18;
+
+const SPRITE_SHAPE_CIRCLE = 0;
+const SPRITE_SHAPE_SHIP = 1;
+const SPRITE_SHAPE_ASTEROID = 2;
+const SPRITE_SHAPE_DIAMOND = 3;
+
+const PARTICLE_SHAPE_GLOW = 0;
+const PARTICLE_SHAPE_STREAK = 1;
+const PARTICLE_SHAPE_RING = 2;
+const PARTICLE_SHAPE_DIAMOND = 3;
+
+const SPRITE_INSTANCE_STRIDE = 9;
+const PARTICLE_INSTANCE_STRIDE = 12;
+
+const DEFAULT_DAMAGE_FLASH_DURATION = 0.1;
+const DEFAULT_SHIELD_PULSE_DURATION = 0.2;
+const DEFAULT_CHROMATIC_DURATION = 0.15;
+
+const ASTEROID_COLOR_MAP = Object.freeze({
+  large: "#FF00FF",
+  medium: "#FFD700",
+  small: "#00F0FF",
+  mine: "#FF3E3E",
+  boss: "#F0F9FF",
+});
+
+const IDENTITY_RIPPLE = Object.freeze([0, 0, 0, 0]);
 
 function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
-}
-
-function wrap(value, size) {
-  const wrapped = value % size;
-  return wrapped < 0 ? wrapped + size : wrapped;
-}
-
-function magnitude(vx = 0, vy = 0) {
-  return Math.hypot(vx, vy);
 }
 
 function randomBetween(min, max) {
@@ -60,65 +74,145 @@ function normalizeRotation(rotation = 0) {
   return isFiniteNumber(rotation) ? rotation : 0;
 }
 
-function parseColor(color) {
+function getHost() {
+  return typeof window !== "undefined" ? window : globalThis;
+}
+
+function pushRendererError(label, error, extra = null) {
+  const host = getHost();
+  host.__errors = Array.isArray(host.__errors) ? host.__errors : [];
+  host.__errors.push({
+    time: Date.now(),
+    source: "Renderer",
+    label,
+    error: error?.message ?? String(error),
+    stack: error?.stack ?? null,
+    extra,
+  });
+}
+
+function ensureDebugChannel() {
+  const host = getHost();
+  host.__debug = typeof host.__debug === "object" && host.__debug !== null ? host.__debug : {};
+  return host.__debug;
+}
+
+function expandHex(hex) {
+  if (hex.length === 3) {
+    return hex.split("").map((value) => value + value).join("");
+  }
+
+  if (hex.length === 4) {
+    return hex.split("").map((value) => value + value).join("");
+  }
+
+  return hex;
+}
+
+function parseColorToArray(color, fallback = [1, 1, 1, 1]) {
+  if (Array.isArray(color)) {
+    return [
+      clamp(Number(color[0]) || 0, 0, 1),
+      clamp(Number(color[1]) || 0, 0, 1),
+      clamp(Number(color[2]) || 0, 0, 1),
+      clamp(Number(color[3] ?? 1), 0, 1),
+    ];
+  }
+
   if (typeof color !== "string") {
-    return null;
+    return fallback.slice();
   }
 
   const normalized = color.trim();
   if (!normalized) {
-    return null;
+    return fallback.slice();
   }
 
   if (normalized.startsWith("#")) {
-    const hex = normalized.slice(1);
-    const expanded = hex.length === 3 ? hex.split("").map((value) => value + value).join("") : hex;
-    if (expanded.length !== 6) {
-      return null;
+    const expanded = expandHex(normalized.slice(1));
+    if (expanded.length !== 6 && expanded.length !== 8) {
+      return fallback.slice();
     }
 
     const value = Number.parseInt(expanded, 16);
     if (!Number.isFinite(value)) {
-      return null;
+      return fallback.slice();
     }
 
-    return {
-      r: (value >> 16) & 255,
-      g: (value >> 8) & 255,
-      b: value & 255,
-    };
+    if (expanded.length === 8) {
+      return [
+        ((value >> 24) & 255) / 255,
+        ((value >> 16) & 255) / 255,
+        ((value >> 8) & 255) / 255,
+        (value & 255) / 255,
+      ];
+    }
+
+    return [
+      ((value >> 16) & 255) / 255,
+      ((value >> 8) & 255) / 255,
+      (value & 255) / 255,
+      1,
+    ];
   }
 
-  const match = normalized.match(/^rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)/i);
-  if (!match) {
-    return null;
+  const rgbaMatch = normalized.match(
+    /^rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*(?:,\s*(\d+(?:\.\d+)?)\s*)?\)$/i
+  );
+  if (!rgbaMatch) {
+    return fallback.slice();
   }
 
-  return {
-    r: clamp(Number.parseFloat(match[1]), 0, 255),
-    g: clamp(Number.parseFloat(match[2]), 0, 255),
-    b: clamp(Number.parseFloat(match[3]), 0, 255),
+  return [
+    clamp(Number.parseFloat(rgbaMatch[1]) / 255, 0, 1),
+    clamp(Number.parseFloat(rgbaMatch[2]) / 255, 0, 1),
+    clamp(Number.parseFloat(rgbaMatch[3]) / 255, 0, 1),
+    clamp(Number.parseFloat(rgbaMatch[4] ?? "1"), 0, 1),
+  ];
+}
+
+function normalizePalette(overrides = {}) {
+  const merged = {
+    ...VOID_NEON_PALETTE,
+    ...overrides,
   };
-}
 
-function withAlpha(color, alpha = 1) {
-  const parsed = parseColor(color);
-  if (!parsed) {
-    return color;
+  if (typeof overrides.background === "string") {
+    merged.bgVoid = overrides.background;
   }
 
-  return `rgba(${Math.round(parsed.r)}, ${Math.round(parsed.g)}, ${Math.round(parsed.b)}, ${clamp(alpha, 0, 1)})`;
-}
-
-function mixColors(colorA, colorB, weight = 0.5) {
-  const parsedA = parseColor(colorA);
-  const parsedB = parseColor(colorB);
-  if (!parsedA || !parsedB) {
-    return weight >= 0.5 ? colorB : colorA;
+  if (typeof overrides.backgroundAccent === "string") {
+    merged.bgPanel = overrides.backgroundAccent;
   }
 
-  const t = clamp(weight, 0, 1);
-  return `rgb(${Math.round(parsedA.r + (parsedB.r - parsedA.r) * t)}, ${Math.round(parsedA.g + (parsedB.g - parsedA.g) * t)}, ${Math.round(parsedA.b + (parsedB.b - parsedA.b) * t)})`;
+  if (typeof overrides.cyan === "string") {
+    merged.primaryCyan = overrides.cyan;
+  }
+
+  if (typeof overrides.gold === "string") {
+    merged.accentGold = overrides.gold;
+  }
+
+  if (typeof overrides.explosion === "string") {
+    merged.dangerRed = overrides.explosion;
+  }
+
+  return merged;
+}
+
+function createProjectionMatrix(width, height, tx = 0, ty = 0) {
+  const safeWidth = Math.max(1, width);
+  const safeHeight = Math.max(1, height);
+  return new Float32Array([
+    2 / safeWidth, 0, 0,
+    0, -2 / safeHeight, 0,
+    -1 + ((tx * 2) / safeWidth), 1 - ((ty * 2) / safeHeight), 1,
+  ]);
+}
+
+function pickAsteroidColor(asteroid, fallback) {
+  const key = String(asteroid?.size ?? asteroid?.entityType ?? "").toLowerCase();
+  return ASTEROID_COLOR_MAP[key] ?? fallback;
 }
 
 function getThrustIntensity(ship) {
@@ -126,190 +220,1095 @@ function getThrustIntensity(ship) {
     return 0;
   }
 
-  const booleanFlags = ["thrusting", "isThrusting", "accelerating", "engineOn"];
-  for (const key of booleanFlags) {
-    if (ship[key]) {
-      return 1;
-    }
-  }
-
-  const numericFields = ["thrust", "thrustPower", "throttle", "engineLevel"];
-  for (const key of numericFields) {
-    if (isFiniteNumber(ship[key]) && ship[key] > 0) {
-      return clamp(ship[key], 0, 1);
-    }
-  }
-
-  if (ship.ax || ship.ay) {
-    return clamp(magnitude(ship.ax, ship.ay) / 300, 0.25, 1);
-  }
-
-  return 0;
-}
-
-function drawDiamond(ctx, size) {
-  ctx.beginPath();
-  ctx.moveTo(0, -size);
-  ctx.lineTo(size * 0.8, 0);
-  ctx.lineTo(0, size);
-  ctx.lineTo(-size * 0.8, 0);
-  ctx.closePath();
-}
-
-function easeOutExpo(value) {
-  const t = clamp(value, 0, 1);
-  if (t >= 1) {
+  if (ship.thrusting || ship.isThrusting || ship.accelerating || ship.engineOn) {
     return 1;
   }
 
-  return 1 - Math.pow(2, -10 * t);
+  if (isFiniteNumber(ship.thrust) && ship.thrust > 0) {
+    return clamp(ship.thrust, 0, 1);
+  }
+
+  if (isFiniteNumber(ship.throttle) && ship.throttle > 0) {
+    return clamp(ship.throttle, 0, 1);
+  }
+
+  const speed = Math.hypot(ship.vx ?? 0, ship.vy ?? 0);
+  return clamp(speed / 320, 0, 1);
 }
 
-function getAsteroidNeonColor(size) {
-  return ASTEROID_NEON[size] ?? ASTEROID_NEON.large;
+function wrapValue(value, span) {
+  if (!isFiniteNumber(span) || span <= 0) {
+    return value;
+  }
+
+  const wrapped = value % span;
+  return wrapped < 0 ? wrapped + span : wrapped;
 }
 
-function getTrailPoint(point, fallbackX = 0, fallbackY = 0) {
-  return {
-    x: point?.x ?? fallbackX,
-    y: point?.y ?? fallbackY,
-  };
-}
-
-function traceDiamondPath(ctx, x, y, size, rotation = 0) {
-  const cos = Math.cos(rotation);
-  const sin = Math.sin(rotation);
-  const points = [
-    [0, -size],
-    [size * 0.8, 0],
-    [0, size],
-    [-size * 0.8, 0],
-  ];
-
-  ctx.beginPath();
-  points.forEach(([px, py], index) => {
-    const worldX = x + px * cos - py * sin;
-    const worldY = y + px * sin + py * cos;
-    if (index === 0) {
-      ctx.moveTo(worldX, worldY);
-    } else {
-      ctx.lineTo(worldX, worldY);
-    }
+function sortByInfluence(candidates) {
+  candidates.sort((left, right) => {
+    const leftScore = (left.radius ?? 0) * (left.intensity ?? 0);
+    const rightScore = (right.radius ?? 0) * (right.intensity ?? 0);
+    return rightScore - leftScore;
   });
-  ctx.closePath();
+  return candidates;
 }
 
-function createBufferCanvas(width, height) {
-  if (typeof OffscreenCanvas !== "undefined") {
-    return new OffscreenCanvas(width, height);
-  }
-
-  if (typeof document !== "undefined" && typeof document.createElement === "function") {
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    return canvas;
-  }
-
-  return null;
-}
-
-export class Renderer {
+class Renderer {
   constructor(canvas, options = {}) {
     if (!canvas) {
       throw new Error("Renderer requires a canvas element.");
     }
 
     this.canvas = canvas;
-    this.ctx = canvas.getContext("2d");
-    this.palette = { ...DEFAULT_PALETTE, ...options.palette };
+    this.options = options;
+    this.palette = normalizePalette(options.palette ?? {});
+    this.paletteFloat = {};
+    for (const [key, value] of Object.entries(this.palette)) {
+      this.paletteFloat[key] = parseColorToArray(value);
+    }
+
     this.width = options.width ?? canvas.width ?? 1024;
     this.height = options.height ?? canvas.height ?? 768;
     this.canvas.width = this.width;
     this.canvas.height = this.height;
+
+    this.gl = canvas.getContext("webgl2", {
+      alpha: false,
+      antialias: false,
+      premultipliedAlpha: false,
+    });
+
+    this.ctx = null;
     this.time = 0;
-    this._starDensity =
-      isFiniteNumber(options.starDensity) && options.starDensity > 0 ? options.starDensity : 1;
-    this.starLayers = this.createStarLayers(this._starDensity);
-    this.asteroidShapes = new WeakMap();
     this.shakeX = 0;
     this.shakeY = 0;
     this._shakeAmplitude = 0;
     this._shakeDuration = 0;
     this._shakeTimer = 0;
     this._damageFlashTimer = 0;
-    this._damageFlashDuration = 0.1;
+    this._damageFlashDuration = DEFAULT_DAMAGE_FLASH_DURATION;
+    this._shieldPulseTimer = 0;
+    this._shieldPulseDuration = DEFAULT_SHIELD_PULSE_DURATION;
+    this._chromaticAberrationTimer = 0;
+    this._chromaticAberrationDuration = DEFAULT_CHROMATIC_DURATION;
+    this._killFlashTimer = 0;
+    this._killFlashDuration = 0.12;
+    this._killFlashIntensity = 0.25;
     this._lastShipDamageFlashTimer = 0;
-    this._bgGradient = null;
-    this._vignetteGradient = null;
-    this._gradientWidth = 0;
-    this._gradientHeight = 0;
     this._gridRipples = [];
     this._trackedAsteroids = new Map();
-    this._shieldPulseTimer = 0;
-    this._shieldPulseDuration = 0.2;
-    this._chromaticAberrationTimer = 0;
-    this._chromaticAberrationDuration = 0.15;
-    this._postProcessWidth = 0;
-    this._postProcessHeight = 0;
-    this._aberrationSourceCanvas = null;
-    this._aberrationSourceCtx = null;
-    this._aberrationRedCanvas = null;
-    this._aberrationRedCtx = null;
-    this._aberrationBlueCanvas = null;
-    this._aberrationBlueCtx = null;
-    this._gridColumns = 0;
-    this._gridRows = 0;
-    this._gridPointCount = 0;
-    this._gridBaseX = null;
-    this._gridBaseY = null;
-    this._gridCurrentX = null;
-    this._gridCurrentY = null;
-    if (this.ctx) {
-      this.ctx.imageSmoothingEnabled = true;
-    }
-  }
+    this._projectionMatrix = createProjectionMatrix(this.width, this.height);
+    this._backgroundOffset = new Float32Array([0, 0]);
+    this._gridEntityData = new Float32Array(GRID_MAX_ENTITIES * 4);
+    this._gridRippleData = new Float32Array(GRID_MAX_RIPPLES * 4);
+    this._particleFallbackBuffer = new Float32Array(INSTANCE_LIMITS.particles * PARTICLE_INSTANCE_STRIDE);
+    this._quadVertices = null;
+    this._fullScreenVertices = null;
+    this._drawCalls = 0;
+    this._glErrors = 0;
+    this._currentBlendMode = "alpha";
+    this._currentViewportWidth = this.width;
+    this._currentViewportHeight = this.height;
+    this.particles = options.particles ?? null;
 
-  resize(width = this.canvas.width, height = this.canvas.height) {
-    this.width = width;
-    this.height = height;
-    this.canvas.width = width;
-    this.canvas.height = height;
-    this.starLayers = this.createStarLayers(this._starDensity);
-    this._bgGradient = null;
-    this._vignetteGradient = null;
-    this._gradientWidth = 0;
-    this._gradientHeight = 0;
-    this._postProcessWidth = 0;
-    this._postProcessHeight = 0;
-    this._aberrationSourceCanvas = null;
-    this._aberrationSourceCtx = null;
-    this._aberrationRedCanvas = null;
-    this._aberrationRedCtx = null;
-    this._aberrationBlueCanvas = null;
-    this._aberrationBlueCtx = null;
-    this._gridColumns = 0;
-    this._gridRows = 0;
-    this._gridPointCount = 0;
-    this._gridBaseX = null;
-    this._gridBaseY = null;
-    this._gridCurrentX = null;
-    this._gridCurrentY = null;
+    // Keep the active draw implementation on the instance so particles.js prototype patching
+    // does not replace the WebGL path before Agent 2 lands its rewrite.
+    this.drawParticles = this._drawParticles.bind(this);
+
+    this._spritePrograms = null;
+    this._backgroundProgram = null;
+    this._particleProgram = null;
+    this._bloomProgram = null;
+    this._postProgram = null;
+    this._fullScreenVao = null;
+    this._fullScreenVbo = null;
+    this._gridVao = null;
+    this._gridVbo = null;
+    this._gridVertexCount = 0;
+    this._starVao = null;
+    this._starVbo = null;
+    this._starCount = 0;
+    this._nebulaVao = null;
+    this._nebulaVbo = null;
+    this._nebulaCount = 0;
+    this._spriteQuadVao = null;
+    this._spriteQuadVbo = null;
+    this._spriteBatches = {};
+    this._particleBatch = null;
+    this._framebuffers = {
+      scene: null,
+      bright: null,
+      blur: null,
+      composite: null,
+    };
+    this._pointSizeRange = [1, 64];
+
+    if (!this.gl) {
+      const error = new Error("WebGL 2 not supported, renderer inactive.");
+      console.warn("[Renderer] WebGL 2 not supported, renderer inactive.");
+      this.logError("init", error);
+      return;
+    }
+
+    this._pointSizeRange = this.safeGL("point size range", () => this.gl.getParameter(this.gl.ALIASED_POINT_SIZE_RANGE)) ?? [1, 64];
+    this.safeGL("init", () => {
+      this.initGLState();
+      this.createPrograms();
+      this.createFullScreenGeometry();
+      this.createSpriteGeometry();
+      this.createGridGeometry();
+      this.createStarfieldGeometry();
+      this.createInstanceBuffers();
+      this.resize(this.width, this.height);
+    });
   }
 
   getContext() {
-    return this.ctx;
+    return this.gl;
   }
 
-  logDrawError(label, error) {
-    console.error(`[Renderer] ${label} failed:`, error);
+  logError(label, error, extra = null) {
+    pushRendererError(label, error, extra);
+    if (typeof console !== "undefined" && typeof console.error === "function") {
+      console.error(`[Renderer] ${label} failed:`, error, extra ?? "");
+    }
   }
 
-  safeDraw(label, drawCallback) {
+  safeGL(label, callback, fallback = null) {
     try {
-      drawCallback();
+      const result = callback();
+      this.flushGLErrors(label);
+      return result;
     } catch (error) {
-      this.logDrawError(label, error);
+      this.logError(label, error);
+      return fallback;
+    }
+  }
+
+  flushGLErrors(label) {
+    if (!this.gl) {
+      return;
+    }
+
+    let errorCode = this.gl.getError();
+    while (errorCode !== this.gl.NO_ERROR) {
+      this._glErrors += 1;
+      this.logError(label, new Error(`WebGL error 0x${errorCode.toString(16)}`));
+      errorCode = this.gl.getError();
+    }
+  }
+
+  initGLState() {
+    const { gl } = this;
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.CULL_FACE);
+    gl.disable(gl.STENCIL_TEST);
+    gl.disable(gl.DITHER);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.clearColor(
+      this.paletteFloat.bgVoid[0],
+      this.paletteFloat.bgVoid[1],
+      this.paletteFloat.bgVoid[2],
+      1
+    );
+  }
+
+  createPrograms() {
+    this._spriteProgram = this.createProgram(
+      "sprite",
+      `#version 300 es
+      precision highp float;
+
+      layout(location = 0) in vec2 aQuad;
+      layout(location = 1) in vec2 iPosition;
+      layout(location = 2) in float iSize;
+      layout(location = 3) in float iRotation;
+      layout(location = 4) in vec4 iColor;
+      layout(location = 5) in float iShape;
+
+      uniform mat3 uProjection;
+      uniform float uShieldPulse;
+
+      out vec2 vLocal;
+      out vec4 vColor;
+      flat out int vShape;
+
+      void main() {
+        float size = iSize;
+        if (int(iShape + 0.5) == 1) {
+          size *= 1.0 + (uShieldPulse * 0.14);
+        }
+
+        float c = cos(iRotation);
+        float s = sin(iRotation);
+        vec2 local = aQuad * size;
+        vec2 rotated = vec2(
+          local.x * c - local.y * s,
+          local.x * s + local.y * c
+        );
+
+        vec2 world = iPosition + rotated;
+        vec3 clip = uProjection * vec3(world, 1.0);
+
+        gl_Position = vec4(clip.xy, 0.0, 1.0);
+        vLocal = aQuad;
+        vColor = iColor;
+        vShape = int(iShape + 0.5);
+      }
+      `,
+      `#version 300 es
+      precision highp float;
+
+      in vec2 vLocal;
+      in vec4 vColor;
+      flat in int vShape;
+
+      uniform float uTime;
+      uniform float uShieldPulse;
+
+      out vec4 outColor;
+
+      float lineMask(float dist, float target, float thickness) {
+        return 1.0 - smoothstep(target - thickness, target + thickness, dist);
+      }
+
+      float diamondSdf(vec2 p) {
+        return abs(p.x) + abs(p.y);
+      }
+
+      bool pointInTriangle(vec2 p, vec2 a, vec2 b, vec2 c) {
+        vec2 v0 = c - a;
+        vec2 v1 = b - a;
+        vec2 v2 = p - a;
+        float dot00 = dot(v0, v0);
+        float dot01 = dot(v0, v1);
+        float dot02 = dot(v0, v2);
+        float dot11 = dot(v1, v1);
+        float dot12 = dot(v1, v2);
+        float invDenom = 1.0 / max(dot00 * dot11 - dot01 * dot01, 0.0001);
+        float u = (dot11 * dot02 - dot01 * dot12) * invDenom;
+        float v = (dot00 * dot12 - dot01 * dot02) * invDenom;
+        return u >= 0.0 && v >= 0.0 && (u + v) <= 1.0;
+      }
+
+      float shipMask(vec2 p) {
+        vec2 nose = vec2(0.95, 0.0);
+        vec2 top = vec2(-0.72, 0.62);
+        vec2 bottom = vec2(-0.72, -0.62);
+        float hull = pointInTriangle(p, nose, top, bottom) ? 1.0 : 0.0;
+        vec2 engine = p - vec2(-0.62, 0.0);
+        float engineCut = smoothstep(0.34, 0.28, length(engine));
+        return clamp(hull - (engineCut * 0.9), 0.0, 1.0);
+      }
+
+      float asteroidRing(vec2 p) {
+        float angle = atan(p.y, p.x);
+        float radius = length(p);
+        float contour = 0.78
+          + sin(angle * 5.0 + 0.8) * 0.11
+          + sin(angle * 7.0 - 1.7) * 0.07
+          + sin(angle * 11.0 + 0.35) * 0.03;
+        float edge = abs(radius - contour);
+        float ring = 1.0 - smoothstep(0.02, 0.12, edge);
+        float fill = 1.0 - smoothstep(contour, contour + 0.08, radius);
+        return max(ring, fill * 0.25);
+      }
+
+      void main() {
+        vec2 p = vLocal;
+        float alpha = 0.0;
+
+        if (vShape == 0) {
+          float dist = length(p);
+          float core = 1.0 - smoothstep(0.72, 1.0, dist);
+          float rim = lineMask(dist, 0.82, 0.08);
+          alpha = max(core, rim * 0.65);
+        } else if (vShape == 1) {
+          float hull = shipMask(p);
+          float engineGlow = (1.0 - smoothstep(0.0, 1.0, length((p + vec2(0.55, 0.0)) * vec2(2.2, 1.3))))
+            * (0.18 + uShieldPulse * 0.32);
+          alpha = max(hull, engineGlow);
+        } else if (vShape == 2) {
+          alpha = asteroidRing(p);
+        } else {
+          float dist = diamondSdf(p);
+          float core = 1.0 - smoothstep(0.9, 1.12, dist);
+          float shimmer = 0.82 + sin((p.x + p.y + uTime * 2.8) * 6.0) * 0.08;
+          alpha = core * shimmer;
+        }
+
+        if (alpha <= 0.01) {
+          discard;
+        }
+
+        vec3 color = vColor.rgb;
+        if (vShape == 1) {
+          color += vec3(0.08, 0.14, 0.22) * uShieldPulse;
+        }
+
+        outColor = vec4(color * alpha, alpha * vColor.a);
+      }
+      `
+    );
+
+    this._backgroundProgram = this.createProgram(
+      "background",
+      `#version 300 es
+      precision highp float;
+
+      layout(location = 0) in vec2 aPosition;
+      layout(location = 1) in float aSize;
+      layout(location = 2) in float aBrightness;
+      layout(location = 3) in float aParallax;
+
+      uniform int uMode;
+      uniform mat3 uProjection;
+      uniform vec2 uResolution;
+      uniform vec2 uBackgroundOffset;
+      uniform int uEntityCount;
+      uniform vec4 uEntityData[64];
+      uniform int uRippleCount;
+      uniform vec4 uRippleData[16];
+      uniform float uTime;
+
+      out float vAlpha;
+      out float vBrightness;
+      flat out int vMode;
+
+      vec2 wrapPosition(vec2 position, vec2 span) {
+        return mod(position + span, span);
+      }
+
+      void main() {
+        vMode = uMode;
+        vAlpha = 0.0;
+        vBrightness = aBrightness;
+        vec2 world = aPosition;
+
+        if (uMode == 2) {
+          float influence = 0.08;
+          vec2 displaced = world;
+
+          for (int index = 0; index < 64; index += 1) {
+            if (index >= uEntityCount) {
+              break;
+            }
+
+            vec4 entity = uEntityData[index];
+            vec2 delta = world - entity.xy;
+            float dist = length(delta);
+            float radius = max(entity.z, 1.0);
+            if (dist < radius) {
+              float falloff = 1.0 - smoothstep(0.0, radius, dist);
+              vec2 direction = dist > 0.001 ? normalize(delta) : vec2(0.0, -1.0);
+              displaced += direction * falloff * entity.w * 18.0;
+              influence = max(influence, falloff * (0.15 + entity.w * 0.85));
+            }
+          }
+
+          for (int index = 0; index < 16; index += 1) {
+            if (index >= uRippleCount) {
+              break;
+            }
+
+            vec4 ripple = uRippleData[index];
+            vec2 delta = world - ripple.xy;
+            float dist = length(delta);
+            float progress = ripple.w;
+            if (progress <= 1.0) {
+              float envelope = exp(-progress * 3.2);
+              float wave = sin(dist * 0.08 - progress * 10.0) * envelope;
+              float range = smoothstep(280.0, 0.0, dist);
+              vec2 direction = dist > 0.001 ? normalize(delta) : vec2(1.0, 0.0);
+              displaced += direction * wave * ripple.z * 0.3 * range;
+              influence = max(influence, abs(wave) * range * 0.55);
+            }
+          }
+
+          vec3 clip = uProjection * vec3(displaced, 1.0);
+          gl_Position = vec4(clip.xy, 0.0, 1.0);
+          gl_PointSize = 1.0;
+          vAlpha = influence;
+          return;
+        }
+
+        vec2 span = uResolution + vec2(160.0);
+        vec2 offset = vec2(
+          wrapValue(uBackgroundOffset.x * aParallax, span.x),
+          wrapValue(uBackgroundOffset.y * aParallax, span.y)
+        );
+        world = wrapPosition(aPosition + offset, span) - vec2(80.0);
+        vec3 clip = uProjection * vec3(world, 1.0);
+        gl_Position = vec4(clip.xy, 0.0, 1.0);
+        gl_PointSize = aSize;
+        vAlpha = aBrightness;
+      }
+
+      float wrapValue(float value, float span) {
+        float wrapped = mod(value, span);
+        return wrapped < 0.0 ? wrapped + span : wrapped;
+      }
+      `,
+      `#version 300 es
+      precision highp float;
+
+      in float vAlpha;
+      in float vBrightness;
+      flat in int vMode;
+
+      uniform vec4 uColorA;
+      uniform vec4 uColorB;
+      uniform vec4 uNebulaA;
+      uniform vec4 uNebulaB;
+      uniform vec4 uGridBase;
+      uniform vec4 uGridAccent;
+
+      out vec4 outColor;
+
+      void main() {
+        if (vMode == 2) {
+          vec3 color = mix(uGridBase.rgb, uGridAccent.rgb, clamp(vAlpha, 0.0, 1.0));
+          float alpha = clamp(0.06 + vAlpha * 0.24, 0.04, 0.38);
+          outColor = vec4(color * alpha, alpha);
+          return;
+        }
+
+        vec2 local = gl_PointCoord * 2.0 - 1.0;
+        float dist = length(local);
+
+        if (vMode == 1) {
+          float nebula = pow(max(0.0, 1.0 - dist), 2.4) * vAlpha * 0.42;
+          vec3 color = mix(uNebulaA.rgb, uNebulaB.rgb, fract(vBrightness * 1.73));
+          if (nebula <= 0.001) {
+            discard;
+          }
+          outColor = vec4(color * nebula, nebula);
+          return;
+        }
+
+        float core = 1.0 - smoothstep(0.2, 1.0, dist);
+        float sparkle = 1.0 + sin(vBrightness * 18.0) * 0.1;
+        float alpha = core * vAlpha * sparkle;
+        vec3 color = mix(uColorA.rgb, uColorB.rgb, clamp(vBrightness, 0.0, 1.0));
+
+        if (alpha <= 0.001) {
+          discard;
+        }
+
+        outColor = vec4(color * alpha, alpha);
+      }
+      `
+    );
+
+    this._particleProgram = this.createProgram(
+      "particle",
+      `#version 300 es
+      precision highp float;
+
+      layout(location = 0) in vec2 iPosition;
+      layout(location = 1) in vec2 iVelocity;
+      layout(location = 2) in float iSize;
+      layout(location = 3) in vec4 iColor;
+      layout(location = 4) in float iLife;
+      layout(location = 5) in float iMaxLife;
+      layout(location = 6) in float iShape;
+
+      uniform mat3 uProjection;
+      uniform float uMaxPointSize;
+
+      out vec4 vColor;
+      out vec2 vVelocity;
+      out float vLifeRatio;
+      flat out int vShape;
+
+      void main() {
+        vec3 clip = uProjection * vec3(iPosition, 1.0);
+        gl_Position = vec4(clip.xy, 0.0, 1.0);
+        float lifeRatio = clamp(iLife / max(iMaxLife, 0.0001), 0.0, 1.0);
+        gl_PointSize = min(uMaxPointSize, max(1.0, iSize * (0.75 + (1.0 - lifeRatio) * 0.8)));
+        vColor = iColor;
+        vVelocity = iVelocity;
+        vLifeRatio = lifeRatio;
+        vShape = int(iShape + 0.5);
+      }
+      `,
+      `#version 300 es
+      precision highp float;
+
+      in vec4 vColor;
+      in vec2 vVelocity;
+      in float vLifeRatio;
+      flat in int vShape;
+
+      out vec4 outColor;
+
+      mat2 rotation(float angle) {
+        float c = cos(angle);
+        float s = sin(angle);
+        return mat2(c, -s, s, c);
+      }
+
+      float diamondSdf(vec2 p) {
+        return abs(p.x) + abs(p.y);
+      }
+
+      void main() {
+        vec2 p = gl_PointCoord * 2.0 - 1.0;
+        float alpha = 0.0;
+
+        if (vShape == 0) {
+          float dist = length(p);
+          alpha = pow(max(0.0, 1.0 - dist), 2.0);
+        } else if (vShape == 1) {
+          float angle = atan(vVelocity.y, vVelocity.x);
+          vec2 rp = rotation(-angle) * p;
+          float dist = length(vec2(rp.x * 0.45, rp.y * 1.7));
+          alpha = 1.0 - smoothstep(0.25, 1.0, dist);
+        } else if (vShape == 2) {
+          float ring = abs(length(p) - 0.62);
+          alpha = 1.0 - smoothstep(0.02, 0.18, ring);
+        } else {
+          float dist = diamondSdf(p);
+          alpha = 1.0 - smoothstep(0.3, 1.05, dist);
+        }
+
+        alpha *= clamp(vLifeRatio, 0.0, 1.0) * vColor.a;
+
+        if (alpha <= 0.001) {
+          discard;
+        }
+
+        outColor = vec4(vColor.rgb * alpha, alpha);
+      }
+      `
+    );
+
+    this._bloomProgram = this.createProgram(
+      "bloom",
+      `#version 300 es
+      precision highp float;
+
+      layout(location = 0) in vec2 aPosition;
+      layout(location = 1) in vec2 aUv;
+
+      out vec2 vUv;
+
+      void main() {
+        gl_Position = vec4(aPosition, 0.0, 1.0);
+        vUv = aUv;
+      }
+      `,
+      `#version 300 es
+      precision highp float;
+
+      in vec2 vUv;
+
+      uniform int uMode;
+      uniform sampler2D uScene;
+      uniform sampler2D uBloom;
+      uniform vec2 uTexel;
+      uniform vec2 uBlurDirection;
+      uniform float uThreshold;
+
+      out vec4 outColor;
+
+      float luminance(vec3 color) {
+        return dot(color, vec3(0.2126, 0.7152, 0.0722));
+      }
+
+      vec3 sampleBlur(sampler2D source, vec2 uv, vec2 direction) {
+        vec3 color = texture(source, uv).rgb * 0.227027;
+        color += texture(source, uv + direction * uTexel * 1.384615).rgb * 0.316216;
+        color += texture(source, uv - direction * uTexel * 1.384615).rgb * 0.316216;
+        color += texture(source, uv + direction * uTexel * 3.230769).rgb * 0.070270;
+        color += texture(source, uv - direction * uTexel * 3.230769).rgb * 0.070270;
+        return color;
+      }
+
+      void main() {
+        if (uMode == 0) {
+          vec3 color = texture(uScene, vUv).rgb;
+          float light = luminance(color);
+          float mask = smoothstep(uThreshold, 1.0, light);
+          outColor = vec4(color * mask, 1.0);
+          return;
+        }
+
+        if (uMode == 1) {
+          vec3 blurred = sampleBlur(uScene, vUv, uBlurDirection);
+          outColor = vec4(blurred, 1.0);
+          return;
+        }
+
+        vec3 sceneColor = texture(uScene, vUv).rgb;
+        vec3 bloomColor = texture(uBloom, vUv).rgb;
+        outColor = vec4(sceneColor + bloomColor, 1.0);
+      }
+      `
+    );
+
+    this._postProgram = this.createProgram(
+      "post",
+      `#version 300 es
+      precision highp float;
+
+      layout(location = 0) in vec2 aPosition;
+      layout(location = 1) in vec2 aUv;
+
+      out vec2 vUv;
+
+      void main() {
+        gl_Position = vec4(aPosition, 0.0, 1.0);
+        vUv = aUv;
+      }
+      `,
+      `#version 300 es
+      precision highp float;
+
+      in vec2 vUv;
+
+      uniform sampler2D uScene;
+      uniform vec2 uResolution;
+      uniform float uTime;
+      uniform float uChromatic;
+      uniform float uDamageFlash;
+      uniform float uKillFlash;
+
+      out vec4 outColor;
+
+      void main() {
+        vec2 centered = vUv - 0.5;
+        vec2 radial = centered;
+        float radialLength = length(radial);
+        if (radialLength > 0.0001) {
+          radial /= radialLength;
+        } else {
+          radial = vec2(0.0);
+        }
+
+        vec2 offset = radial * uChromatic * 0.012;
+        float red = texture(uScene, clamp(vUv + offset, 0.0, 1.0)).r;
+        float green = texture(uScene, vUv).g;
+        float blue = texture(uScene, clamp(vUv - offset, 0.0, 1.0)).b;
+        vec3 color = vec3(red, green, blue);
+
+        float scanline = mod(gl_FragCoord.y, 3.0) < 1.0 ? 0.92 : 1.0;
+        color *= scanline;
+
+        float aspect = uResolution.x / max(uResolution.y, 1.0);
+        float dist = length(vec2(centered.x * aspect, centered.y));
+        float vignette = 1.0 - smoothstep(0.22, 0.88, dist) * 0.52;
+        color *= vignette;
+
+        color = mix(color, vec3(1.0, 0.24, 0.24), clamp(uDamageFlash, 0.0, 1.0) * 0.35);
+        color = mix(color, vec3(1.0), clamp(uKillFlash, 0.0, 1.0) * 0.55);
+
+        outColor = vec4(color, 1.0);
+      }
+      `
+    );
+  }
+
+  createProgram(label, vertexSource, fragmentSource) {
+    const { gl } = this;
+    const program = gl.createProgram();
+    const vertexShader = this.compileShader(`${label}:vertex`, gl.VERTEX_SHADER, vertexSource);
+    const fragmentShader = this.compileShader(`${label}:fragment`, gl.FRAGMENT_SHADER, fragmentSource);
+
+    if (!program || !vertexShader || !fragmentShader) {
+      throw new Error(`Failed to create ${label} program.`);
+    }
+
+    gl.attachShader(program, vertexShader);
+    gl.attachShader(program, fragmentShader);
+    gl.linkProgram(program);
+
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      const message = gl.getProgramInfoLog(program) ?? `Unknown program link failure (${label})`;
+      gl.deleteShader(vertexShader);
+      gl.deleteShader(fragmentShader);
+      gl.deleteProgram(program);
+      throw new Error(message);
+    }
+
+    gl.deleteShader(vertexShader);
+    gl.deleteShader(fragmentShader);
+
+    return {
+      program,
+      uniforms: this.collectUniformLocations(program),
+    };
+  }
+
+  compileShader(label, type, source) {
+    const { gl } = this;
+    const shader = gl.createShader(type);
+    if (!shader) {
+      throw new Error(`Failed to create shader: ${label}`);
+    }
+
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+      const message = gl.getShaderInfoLog(shader) ?? `Unknown shader compile failure (${label})`;
+      gl.deleteShader(shader);
+      throw new Error(message);
+    }
+
+    return shader;
+  }
+
+  collectUniformLocations(program) {
+    const { gl } = this;
+    const uniformCount = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS);
+    const locations = {};
+
+    for (let index = 0; index < uniformCount; index += 1) {
+      const active = gl.getActiveUniform(program, index);
+      if (!active) {
+        continue;
+      }
+
+      const normalizedName = active.name.replace(/\[0\]$/, "");
+      locations[normalizedName] = gl.getUniformLocation(program, normalizedName);
+    }
+
+    return locations;
+  }
+
+  createFullScreenGeometry() {
+    const { gl } = this;
+    this._fullScreenVertices = new Float32Array([
+      -1, -1, 0, 0,
+      1, -1, 1, 0,
+      -1, 1, 0, 1,
+      -1, 1, 0, 1,
+      1, -1, 1, 0,
+      1, 1, 1, 1,
+    ]);
+
+    this._fullScreenVao = gl.createVertexArray();
+    this._fullScreenVbo = gl.createBuffer();
+
+    gl.bindVertexArray(this._fullScreenVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._fullScreenVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, this._fullScreenVertices, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 16, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 16, 8);
+    gl.bindVertexArray(null);
+  }
+
+  createSpriteGeometry() {
+    const { gl } = this;
+    this._quadVertices = new Float32Array([
+      -1, -1,
+      1, -1,
+      -1, 1,
+      -1, 1,
+      1, -1,
+      1, 1,
+    ]);
+
+    this._spriteQuadVbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._spriteQuadVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, this._quadVertices, gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+  }
+
+  createGridGeometry() {
+    if (!this.gl) {
+      return;
+    }
+
+    const { gl } = this;
+    const vertices = [];
+    const columns = Math.ceil(this.width / GRID_SPACING) + 4;
+    const rows = Math.ceil(this.height / GRID_SPACING) + 4;
+    const xStart = -GRID_SPACING * 2;
+    const yStart = -GRID_SPACING * 2;
+    const xEnd = this.width + GRID_SPACING * 2;
+    const yEnd = this.height + GRID_SPACING * 2;
+
+    for (let column = 0; column < columns; column += 1) {
+      const x = xStart + column * GRID_SPACING;
+      vertices.push(x, yStart, x, yEnd);
+    }
+
+    for (let row = 0; row < rows; row += 1) {
+      const y = yStart + row * GRID_SPACING;
+      vertices.push(xStart, y, xEnd, y);
+    }
+
+    const data = new Float32Array(vertices);
+    this._gridVertexCount = data.length / 2;
+
+    if (!this._gridVao) {
+      this._gridVao = gl.createVertexArray();
+      this._gridVbo = gl.createBuffer();
+    }
+
+    gl.bindVertexArray(this._gridVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._gridVbo);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
+    gl.disableVertexAttribArray(1);
+    gl.disableVertexAttribArray(2);
+    gl.disableVertexAttribArray(3);
+    gl.bindVertexArray(null);
+  }
+
+  createStarfieldGeometry() {
+    if (!this.gl) {
+      return;
+    }
+
+    const { gl } = this;
+    const maxPointSize = Number(this._pointSizeRange?.[1] ?? 64);
+    const starData = new Float32Array(STAR_COUNT * 5);
+    const nebulaData = new Float32Array(NEBULA_COUNT * 5);
+
+    for (let index = 0; index < STAR_COUNT; index += 1) {
+      const offset = index * 5;
+      starData[offset] = randomBetween(-80, this.width + 80);
+      starData[offset + 1] = randomBetween(-80, this.height + 80);
+      starData[offset + 2] = clamp(randomBetween(1.2, 3.2), 1, maxPointSize);
+      starData[offset + 3] = randomBetween(0.2, 1.0);
+      starData[offset + 4] = randomBetween(0.03, 0.18);
+    }
+
+    for (let index = 0; index < NEBULA_COUNT; index += 1) {
+      const offset = index * 5;
+      nebulaData[offset] = randomBetween(-80, this.width + 80);
+      nebulaData[offset + 1] = randomBetween(-80, this.height + 80);
+      nebulaData[offset + 2] = clamp(randomBetween(90, 180), 1, maxPointSize);
+      nebulaData[offset + 3] = randomBetween(0.3, 0.9);
+      nebulaData[offset + 4] = randomBetween(0.012, 0.05);
+    }
+
+    this._starCount = STAR_COUNT;
+    this._nebulaCount = NEBULA_COUNT;
+
+    if (!this._starVao) {
+      this._starVao = gl.createVertexArray();
+      this._starVbo = gl.createBuffer();
+    }
+
+    if (!this._nebulaVao) {
+      this._nebulaVao = gl.createVertexArray();
+      this._nebulaVbo = gl.createBuffer();
+    }
+
+    this.bindPointField(this._starVao, this._starVbo, starData);
+    this.bindPointField(this._nebulaVao, this._nebulaVbo, nebulaData);
+  }
+
+  bindPointField(vao, vbo, data) {
+    const { gl } = this;
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 20, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 20, 8);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 20, 12);
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribPointer(3, 1, gl.FLOAT, false, 20, 16);
+    gl.bindVertexArray(null);
+  }
+
+  createInstanceBuffers() {
+    this._spriteBatches.bullets = this.createSpriteBatch(INSTANCE_LIMITS.bullets);
+    this._spriteBatches.asteroids = this.createSpriteBatch(INSTANCE_LIMITS.asteroids);
+    this._spriteBatches.crystals = this.createSpriteBatch(INSTANCE_LIMITS.crystals);
+    this._spriteBatches.ship = this.createSpriteBatch(INSTANCE_LIMITS.ship);
+    this._particleBatch = this.createParticleBatch(INSTANCE_LIMITS.particles);
+  }
+
+  createSpriteBatch(maxInstances) {
+    const { gl } = this;
+    const vao = gl.createVertexArray();
+    const instanceBuffer = gl.createBuffer();
+    const cpuBuffer = new Float32Array(maxInstances * SPRITE_INSTANCE_STRIDE);
+
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._spriteQuadVbo);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, instanceBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, cpuBuffer.byteLength, gl.DYNAMIC_DRAW);
+
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 2, gl.FLOAT, false, SPRITE_INSTANCE_STRIDE * 4, 0);
+    gl.vertexAttribDivisor(1, 1);
+
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 1, gl.FLOAT, false, SPRITE_INSTANCE_STRIDE * 4, 8);
+    gl.vertexAttribDivisor(2, 1);
+
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribPointer(3, 1, gl.FLOAT, false, SPRITE_INSTANCE_STRIDE * 4, 12);
+    gl.vertexAttribDivisor(3, 1);
+
+    gl.enableVertexAttribArray(4);
+    gl.vertexAttribPointer(4, 4, gl.FLOAT, false, SPRITE_INSTANCE_STRIDE * 4, 16);
+    gl.vertexAttribDivisor(4, 1);
+
+    gl.enableVertexAttribArray(5);
+    gl.vertexAttribPointer(5, 1, gl.FLOAT, false, SPRITE_INSTANCE_STRIDE * 4, 32);
+    gl.vertexAttribDivisor(5, 1);
+
+    gl.bindVertexArray(null);
+
+    return {
+      vao,
+      instanceBuffer,
+      data: cpuBuffer,
+      count: 0,
+      maxInstances,
+    };
+  }
+
+  createParticleBatch(maxInstances) {
+    const { gl } = this;
+    const vao = gl.createVertexArray();
+    const instanceBuffer = gl.createBuffer();
+    const cpuBuffer = new Float32Array(maxInstances * PARTICLE_INSTANCE_STRIDE);
+
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, instanceBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, cpuBuffer.byteLength, gl.DYNAMIC_DRAW);
+
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, PARTICLE_INSTANCE_STRIDE * 4, 0);
+    gl.vertexAttribDivisor(0, 1);
+
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 2, gl.FLOAT, false, PARTICLE_INSTANCE_STRIDE * 4, 8);
+    gl.vertexAttribDivisor(1, 1);
+
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 1, gl.FLOAT, false, PARTICLE_INSTANCE_STRIDE * 4, 16);
+    gl.vertexAttribDivisor(2, 1);
+
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribPointer(3, 4, gl.FLOAT, false, PARTICLE_INSTANCE_STRIDE * 4, 20);
+    gl.vertexAttribDivisor(3, 1);
+
+    gl.enableVertexAttribArray(4);
+    gl.vertexAttribPointer(4, 1, gl.FLOAT, false, PARTICLE_INSTANCE_STRIDE * 4, 36);
+    gl.vertexAttribDivisor(4, 1);
+
+    gl.enableVertexAttribArray(5);
+    gl.vertexAttribPointer(5, 1, gl.FLOAT, false, PARTICLE_INSTANCE_STRIDE * 4, 40);
+    gl.vertexAttribDivisor(5, 1);
+
+    gl.enableVertexAttribArray(6);
+    gl.vertexAttribPointer(6, 1, gl.FLOAT, false, PARTICLE_INSTANCE_STRIDE * 4, 44);
+    gl.vertexAttribDivisor(6, 1);
+
+    gl.bindVertexArray(null);
+
+    return {
+      vao,
+      instanceBuffer,
+      data: cpuBuffer,
+      count: 0,
+      maxInstances,
+    };
+  }
+
+  resize(width = this.canvas.width, height = this.canvas.height) {
+    this.width = Math.max(1, Math.floor(width ?? this.width));
+    this.height = Math.max(1, Math.floor(height ?? this.height));
+    this.canvas.width = this.width;
+    this.canvas.height = this.height;
+    this._projectionMatrix = createProjectionMatrix(this.width, this.height, this.shakeX, this.shakeY);
+
+    if (!this.gl) {
+      return;
+    }
+
+    this.safeGL("resize", () => {
+      this.gl.viewport(0, 0, this.width, this.height);
+      this._currentViewportWidth = this.width;
+      this._currentViewportHeight = this.height;
+      this.createGridGeometry();
+      this.createStarfieldGeometry();
+      this.recreateFramebuffers();
+    });
+  }
+
+  recreateFramebuffers() {
+    this.destroyFramebufferTarget(this._framebuffers.scene);
+    this.destroyFramebufferTarget(this._framebuffers.bright);
+    this.destroyFramebufferTarget(this._framebuffers.blur);
+    this.destroyFramebufferTarget(this._framebuffers.composite);
+
+    const halfWidth = Math.max(1, Math.floor(this.width * 0.5));
+    const halfHeight = Math.max(1, Math.floor(this.height * 0.5));
+
+    this._framebuffers.scene = this.createFramebufferTarget(this.width, this.height);
+    this._framebuffers.bright = this.createFramebufferTarget(halfWidth, halfHeight);
+    this._framebuffers.blur = this.createFramebufferTarget(halfWidth, halfHeight);
+    this._framebuffers.composite = this.createFramebufferTarget(this.width, this.height);
+  }
+
+  createFramebufferTarget(width, height) {
+    const { gl } = this;
+    const framebuffer = gl.createFramebuffer();
+    const texture = gl.createTexture();
+
+    if (!framebuffer || !texture) {
+      throw new Error("Failed to allocate framebuffer target.");
+    }
+
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+
+    const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+    if (status !== gl.FRAMEBUFFER_COMPLETE) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      throw new Error(`Framebuffer incomplete: 0x${status.toString(16)}`);
+    }
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+
+    return {
+      framebuffer,
+      texture,
+      width,
+      height,
+    };
+  }
+
+  destroyFramebufferTarget(target) {
+    if (!this.gl || !target) {
+      return;
+    }
+
+    if (target.texture) {
+      this.gl.deleteTexture(target.texture);
+    }
+
+    if (target.framebuffer) {
+      this.gl.deleteFramebuffer(target.framebuffer);
     }
   }
 
@@ -338,6 +1337,7 @@ export class Renderer {
       this._shakeAmplitude = 0;
       this._shakeDuration = 0;
       this._shakeTimer = 0;
+      this._projectionMatrix = createProjectionMatrix(this.width, this.height, 0, 0);
       return;
     }
 
@@ -359,30 +1359,17 @@ export class Renderer {
       this.shakeX = 0;
       this.shakeY = 0;
     }
+
+    this._projectionMatrix = createProjectionMatrix(this.width, this.height, this.shakeX, this.shakeY);
   }
 
   flashKill(intensity = 0.25, duration = 0.12) {
-    this._killFlashTimer = duration;
-    this._killFlashDuration = duration;
-    this._killFlashIntensity = intensity;
+    this._killFlashTimer = Math.max(0, duration);
+    this._killFlashDuration = Math.max(0.001, duration);
+    this._killFlashIntensity = Math.max(0, intensity);
   }
 
-  drawKillFlash() {
-    if (!this._killFlashTimer || this._killFlashTimer <= 0) return;
-    const ctx = this._ctx;
-    if (!ctx) return;
-    try {
-      const t = this._killFlashTimer / (this._killFlashDuration || 0.12);
-      const alpha = t * (this._killFlashIntensity || 0.25);
-      ctx.save();
-      ctx.globalCompositeOperation = "lighter";
-      ctx.fillStyle = "rgba(180,240,255," + alpha + ")";
-      ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
-      ctx.restore();
-    } catch (_) { /* ignore */ }
-  }
-
-    flashDamage(duration = this._damageFlashDuration) {
+  flashDamage(duration = this._damageFlashDuration) {
     const nextDuration = isFiniteNumber(duration) ? Math.max(0, duration) : this._damageFlashDuration;
     if (nextDuration <= 0) {
       return;
@@ -395,7 +1382,7 @@ export class Renderer {
 
   updateDamageFlash(dt, ship) {
     this._damageFlashTimer = Math.max(0, this._damageFlashTimer - dt);
-    if (this._killFlashTimer > 0) this._killFlashTimer = Math.max(0, this._killFlashTimer - dt);
+    this._killFlashTimer = Math.max(0, this._killFlashTimer - dt);
 
     const shipDamageFlashTimer = Math.max(0, ship?.damageFlashTimer ?? 0);
     if (shipDamageFlashTimer > 0 && shipDamageFlashTimer > this._lastShipDamageFlashTimer + 0.0001) {
@@ -403,53 +1390,6 @@ export class Renderer {
       this.triggerShieldPulse();
     }
     this._lastShipDamageFlashTimer = shipDamageFlashTimer;
-  }
-
-  triggerShieldPulse(duration = this._shieldPulseDuration) {
-    const nextDuration = isFiniteNumber(duration) ? Math.max(0, duration) : this._shieldPulseDuration;
-    if (nextDuration <= 0) {
-      return;
-    }
-
-    this._shieldPulseDuration = nextDuration;
-    this._shieldPulseTimer = Math.max(this._shieldPulseTimer, nextDuration);
-  }
-
-  applyChromaticAberration() {
-    if (this._chromaticAberrationTimer <= 0) return;
-    const ctx = this._ctx;
-    if (!ctx) return;
-    const t = this._chromaticAberrationTimer / this._chromaticAberrationDuration;
-    const offset = Math.round(4 * t);
-    if (offset < 1) return;
-    try {
-      // Use lightweight overlay approach instead of pixel-by-pixel getImageData
-      const w = ctx.canvas.width;
-      const h = ctx.canvas.height;
-      ctx.save();
-      ctx.globalCompositeOperation = "lighter";
-      ctx.globalAlpha = t * 0.15;
-      ctx.fillStyle = "rgba(255,0,0,1)";
-      ctx.fillRect(offset, 0, w, h);
-      ctx.fillStyle = "rgba(0,0,255,1)";
-      ctx.fillRect(-offset, 0, w, h);
-      ctx.restore();
-    } catch (_) { /* ignore */ }
-  }
-
-  drawScanlines() {
-    const ctx = this._ctx;
-    if (!ctx) return;
-    try {
-      ctx.save();
-      ctx.fillStyle = "rgba(0,0,0,0.08)";
-      const h = ctx.canvas.height;
-      const w = ctx.canvas.width;
-      for (let y = 0; y < h; y += 3) {
-        ctx.fillRect(0, y, w, 1);
-      }
-      ctx.restore();
-    } catch (_) { /* ignore */ }
   }
 
   triggerChromaticAberration(duration = this._chromaticAberrationDuration) {
@@ -460,6 +1400,20 @@ export class Renderer {
 
     this._chromaticAberrationDuration = nextDuration;
     this._chromaticAberrationTimer = Math.max(this._chromaticAberrationTimer, nextDuration);
+  }
+
+  updateChromaticAberration(dt) {
+    this._chromaticAberrationTimer = Math.max(0, this._chromaticAberrationTimer - dt);
+  }
+
+  triggerShieldPulse(duration = this._shieldPulseDuration) {
+    const nextDuration = isFiniteNumber(duration) ? Math.max(0, duration) : this._shieldPulseDuration;
+    if (nextDuration <= 0) {
+      return;
+    }
+
+    this._shieldPulseDuration = nextDuration;
+    this._shieldPulseTimer = Math.max(this._shieldPulseTimer, nextDuration);
   }
 
   addGridRipple(x = 0, y = 0, amplitude = GRID_RIPPLE_AMPLITUDE) {
@@ -476,17 +1430,9 @@ export class Renderer {
       frequency: GRID_RIPPLE_FREQUENCY,
     });
 
-    if (this._gridRipples.length > 18) {
-      this._gridRipples.splice(0, this._gridRipples.length - 18);
+    if (this._gridRipples.length > GRID_MAX_RIPPLES) {
+      this._gridRipples.splice(0, this._gridRipples.length - GRID_MAX_RIPPLES);
     }
-  }
-
-  updateTransientEffects(dt, state) {
-    this.updateDamageFlash(dt, state?.ship);
-    this.updateGridRipples(dt);
-    this.updateChromaticAberration(dt);
-    this._shieldPulseTimer = Math.max(0, this._shieldPulseTimer - dt);
-    this.trackAsteroidRipples(state?.asteroids);
   }
 
   updateGridRipples(dt) {
@@ -502,10 +1448,6 @@ export class Renderer {
       ripple.age = (ripple.age ?? 0) + dt;
       return ripple.age < (ripple.duration ?? GRID_RIPPLE_DURATION);
     });
-  }
-
-  updateChromaticAberration(dt) {
-    this._chromaticAberrationTimer = Math.max(0, this._chromaticAberrationTimer - dt);
   }
 
   trackAsteroidRipples(asteroids) {
@@ -538,1372 +1480,649 @@ export class Renderer {
     this._trackedAsteroids = activeAsteroids;
   }
 
-  ensurePostProcessBuffers() {
-    if (
-      this._aberrationSourceCtx &&
-      this._aberrationRedCtx &&
-      this._aberrationBlueCtx &&
-      this._postProcessWidth === this.width &&
-      this._postProcessHeight === this.height
-    ) {
-      return;
-    }
-
-    this._postProcessWidth = this.width;
-    this._postProcessHeight = this.height;
-    this._aberrationSourceCanvas = createBufferCanvas(this.width, this.height);
-    this._aberrationRedCanvas = createBufferCanvas(this.width, this.height);
-    this._aberrationBlueCanvas = createBufferCanvas(this.width, this.height);
-    this._aberrationSourceCtx = this._aberrationSourceCanvas?.getContext?.("2d") ?? null;
-    this._aberrationRedCtx = this._aberrationRedCanvas?.getContext?.("2d") ?? null;
-    this._aberrationBlueCtx = this._aberrationBlueCanvas?.getContext?.("2d") ?? null;
+  updateTransientEffects(dt, state) {
+    this.updateDamageFlash(dt, state?.ship);
+    this.updateGridRipples(dt);
+    this.updateChromaticAberration(dt);
+    this._shieldPulseTimer = Math.max(0, this._shieldPulseTimer - dt);
+    this.trackAsteroidRipples(state?.asteroids);
   }
 
-  createStarLayers(starDensity = this._starDensity ?? 1) {
-    const density = isFiniteNumber(starDensity) && starDensity > 0 ? starDensity : 1;
-    this._starDensity = density;
-    const layerSpecs = [
-      {
-        count: Math.round(84 * density),
-        size: [0.7, 1.3],
-        alpha: [0.08, 0.22],
-        parallax: 0.025,
-        color: this.palette.textLow,
-        altColor: this.palette.secondaryMuted,
-        glow: 3,
-      },
-      {
-        count: Math.round(54 * density),
-        size: [1.1, 1.9],
-        alpha: [0.18, 0.52],
-        parallax: 0.06,
-        color: this.palette.textHigh,
-        altColor: this.palette.primaryCyan,
-        glow: 5,
-      },
-      {
-        count: Math.round(30 * density),
-        size: [1.8, 3],
-        alpha: [0.45, 0.95],
-        parallax: 0.12,
-        color: this.palette.primaryCyan,
-        altColor: this.palette.textHigh,
-        glow: 7,
-      },
-    ];
-
-    return layerSpecs.map((spec) => {
-      const stars = Array.from({ length: spec.count }, () => ({
-        x: Math.random() * this.width,
-        y: Math.random() * this.height,
-        size: randomBetween(spec.size[0], spec.size[1]),
-        alpha: randomBetween(spec.alpha[0], spec.alpha[1]),
-        color: Math.random() > 0.72 ? spec.altColor : spec.color,
-      }));
-
-      return {
-        ...spec,
-        stars,
-        buffer: this.renderStarLayerBuffer(stars),
-      };
-    });
-  }
-
-  renderStarLayerBuffer(stars = []) {
-    try {
-      const buffer = createBufferCanvas(this.width, this.height);
-      const bufferCtx = buffer?.getContext?.("2d") ?? null;
-      if (!buffer || !bufferCtx) {
-        return null;
-      }
-
-      for (const star of stars) {
-        const x = star?.x ?? 0;
-        const y = star?.y ?? 0;
-        const size = Math.max(0.6, star?.size ?? 1);
-        const color = star?.color ?? this.palette.textHigh;
-        const alpha = clamp(star?.alpha ?? 0.2, 0, 1);
-
-        bufferCtx.fillStyle = withAlpha(color, alpha * 0.18);
-        bufferCtx.beginPath();
-        bufferCtx.arc(x, y, size * 2, 0, TAU);
-        bufferCtx.fill();
-
-        bufferCtx.fillStyle = withAlpha(color, alpha);
-        bufferCtx.beginPath();
-        bufferCtx.arc(x, y, size, 0, TAU);
-        bufferCtx.fill();
-      }
-
-      return buffer;
-    } catch (error) {
-      this.logDrawError("star layer buffer", error);
-      return null;
-    }
-  }
-
-  ensureGridCache() {
-    const columns = Math.ceil(this.width / GRID_SPACING) + 2;
-    const rows = Math.ceil(this.height / GRID_SPACING) + 2;
-    const pointCount = columns * rows;
-
-    if (
-      this._gridBaseX &&
-      this._gridBaseY &&
-      this._gridCurrentX &&
-      this._gridCurrentY &&
-      this._gridColumns === columns &&
-      this._gridRows === rows &&
-      this._gridPointCount === pointCount
-    ) {
-      return;
-    }
-
-    this._gridColumns = columns;
-    this._gridRows = rows;
-    this._gridPointCount = pointCount;
-    this._gridBaseX = new Float64Array(pointCount);
-    this._gridBaseY = new Float64Array(pointCount);
-    this._gridCurrentX = new Float64Array(pointCount);
-    this._gridCurrentY = new Float64Array(pointCount);
-
-    let index = 0;
-    for (let row = 0; row < rows; row += 1) {
-      const baseY = row * GRID_SPACING - GRID_SPACING;
-      for (let column = 0; column < columns; column += 1) {
-        this._gridBaseX[index] = column * GRID_SPACING - GRID_SPACING;
-        this._gridBaseY[index] = baseY;
-        index += 1;
-      }
-    }
-
-    this._gridCurrentX.set(this._gridBaseX);
-    this._gridCurrentY.set(this._gridBaseY);
-  }
-
-  collectGridEntities(gameState = {}) {
-    const entities = [];
-
-    if (gameState?.ship?.active !== false && isFiniteNumber(gameState?.ship?.x) && isFiniteNumber(gameState?.ship?.y)) {
-      entities.push(gameState.ship);
-    }
-
-    if (!Array.isArray(gameState?.asteroids)) {
-      return entities;
-    }
-
-    for (const asteroid of gameState.asteroids) {
-      if (!asteroid || asteroid.active === false) {
-        continue;
-      }
-
-      if (!isFiniteNumber(asteroid.x) || !isFiniteNumber(asteroid.y)) {
-        continue;
-      }
-
-      entities.push(asteroid);
-    }
-
-    return entities;
-  }
-
-  applyEntityGridOffsets(entities = []) {
-    const baseX = this._gridBaseX;
-    const baseY = this._gridBaseY;
-    const currentX = this._gridCurrentX;
-    const currentY = this._gridCurrentY;
-    const columns = this._gridColumns;
-    const rows = this._gridRows;
-
-    if (!baseX || !baseY || !currentX || !currentY || columns <= 0 || rows <= 0) {
-      return;
-    }
-
-    for (const entity of entities) {
-      const entityX = entity?.x;
-      const entityY = entity?.y;
-      if (!isFiniteNumber(entityX) || !isFiniteNumber(entityY)) {
-        continue;
-      }
-
-      const minColumn = clamp(
-        Math.floor((entityX - GRID_PULL_RADIUS + GRID_SPACING) / GRID_SPACING),
-        0,
-        columns - 1
-      );
-      const maxColumn = clamp(
-        Math.ceil((entityX + GRID_PULL_RADIUS + GRID_SPACING) / GRID_SPACING),
-        0,
-        columns - 1
-      );
-      const minRow = clamp(
-        Math.floor((entityY - GRID_PULL_RADIUS + GRID_SPACING) / GRID_SPACING),
-        0,
-        rows - 1
-      );
-      const maxRow = clamp(
-        Math.ceil((entityY + GRID_PULL_RADIUS + GRID_SPACING) / GRID_SPACING),
-        0,
-        rows - 1
-      );
-
-      for (let row = minRow; row <= maxRow; row += 1) {
-        const rowOffset = row * columns;
-
-        for (let column = minColumn; column <= maxColumn; column += 1) {
-          const index = rowOffset + column;
-          const dx = entityX - baseX[index];
-          const dy = entityY - baseY[index];
-          const distance = Math.hypot(dx, dy);
-          if (!distance || distance > GRID_PULL_RADIUS) {
-            continue;
-          }
-
-          const pull = (1 - distance / GRID_PULL_RADIUS) * GRID_MAX_DISPLACEMENT;
-          currentX[index] += (dx / distance) * pull;
-          currentY[index] += (dy / distance) * pull;
-        }
-      }
-    }
-  }
-
-  applyRippleGridOffsets() {
-    if (!Array.isArray(this._gridRipples) || this._gridRipples.length === 0) {
-      return;
-    }
-
-    const baseX = this._gridBaseX;
-    const baseY = this._gridBaseY;
-    const currentX = this._gridCurrentX;
-    const currentY = this._gridCurrentY;
-    if (!baseX || !baseY || !currentX || !currentY) {
-      return;
-    }
-
-    for (const ripple of this._gridRipples) {
-      const rippleX = ripple?.x;
-      const rippleY = ripple?.y;
-      if (!isFiniteNumber(rippleX) || !isFiniteNumber(rippleY)) {
-        continue;
-      }
-
-      const age = ripple.age ?? 0;
-      const duration = ripple.duration ?? GRID_RIPPLE_DURATION;
-      const amplitude = ripple.amplitude ?? GRID_RIPPLE_AMPLITUDE;
-      const frequency = ripple.frequency ?? GRID_RIPPLE_FREQUENCY;
-      const decay = 1 - clamp(age / duration, 0, 1);
-
-      for (let index = 0; index < this._gridPointCount; index += 1) {
-        const dx = baseX[index] - rippleX;
-        const dy = baseY[index] - rippleY;
-        const distance = Math.hypot(dx, dy) || 1;
-        const wave = Math.sin(distance * frequency - age * 16);
-        const displacement = amplitude * wave * decay;
-
-        currentX[index] += (dx / distance) * displacement;
-        currentY[index] += (dy / distance) * displacement;
-      }
-    }
-  }
-
-  clampGridOffsets() {
-    const baseX = this._gridBaseX;
-    const baseY = this._gridBaseY;
-    const currentX = this._gridCurrentX;
-    const currentY = this._gridCurrentY;
-    if (!baseX || !baseY || !currentX || !currentY) {
-      return;
-    }
-
-    const maxOffset = GRID_MAX_DISPLACEMENT + GRID_RIPPLE_AMPLITUDE;
-    for (let index = 0; index < this._gridPointCount; index += 1) {
-      const dx = currentX[index] - baseX[index];
-      const dy = currentY[index] - baseY[index];
-      const distance = Math.hypot(dx, dy);
-      if (distance <= maxOffset || distance === 0) {
-        continue;
-      }
-
-      const scale = maxOffset / distance;
-      currentX[index] = baseX[index] + dx * scale;
-      currentY[index] = baseY[index] + dy * scale;
-    }
+  normalizeState(gameState) {
+    return {
+      bullets: Array.isArray(gameState?.bullets) ? gameState.bullets : [],
+      asteroids: Array.isArray(gameState?.asteroids) ? gameState.asteroids : [],
+      crystals: Array.isArray(gameState?.crystals) ? gameState.crystals : [],
+      particles: Array.isArray(gameState?.particles) ? gameState.particles : [],
+      bombEffects: Array.isArray(gameState?.bombEffects) ? gameState.bombEffects : [],
+      ship: gameState?.ship ?? null,
+      screenWidth:
+        isFiniteNumber(gameState?.screenWidth) && gameState.screenWidth > 0
+          ? gameState.screenWidth
+          : this.width,
+      screenHeight:
+        isFiniteNumber(gameState?.screenHeight) && gameState.screenHeight > 0
+          ? gameState.screenHeight
+          : this.height,
+      combo: Math.max(0, gameState?.combo ?? 0),
+      comboTimer: Math.max(0, gameState?.comboTimer ?? 0),
+      shield: isFiniteNumber(gameState?.shield) ? gameState.shield : gameState?.ship?.shield ?? 0,
+      maxShield: isFiniteNumber(gameState?.maxShield) ? gameState.maxShield : gameState?.ship?.stats?.shieldMax ?? 100,
+    };
   }
 
   draw(gameState = {}, dt = 1 / 60) {
-    this._currentFps = window.__debug?.fps ?? 60;
     const frameDt = isFiniteNumber(dt) && dt > 0 ? dt : 1 / 60;
     this.time += frameDt;
     this.updateShake(frameDt);
     const state = this.normalizeState(gameState);
     this.updateTransientEffects(frameDt, state);
 
-    const { ctx } = this;
-    if (!ctx) {
+    if (!this.gl) {
       return;
     }
 
-    ctx.save();
-    try {
-      ctx.translate(this.shakeX, this.shakeY);
-      this.safeDraw("background", () => this.drawBackground(state));
-      this.safeDraw("particles", () => this.drawParticles(state.particles, state.combo));
-      this.safeDraw("asteroids", () => this.drawAsteroids(state.asteroids));
-      this.safeDraw("threat indicators", () =>
-        this.drawThreatIndicators(state.asteroids, state.screenWidth, state.screenHeight)
-      );
-      this.safeDraw("crystals", () => this.drawCrystals(state.crystals));
-      this.safeDraw("bullets", () => this.drawBullets(state.bullets));
-      this.safeDraw("ship", () => this.drawShip(state.ship, state));
-    } catch (error) {
-      this.logDrawError("frame", error);
-    } finally {
-      ctx.restore();
+    if (this.canvas.width !== this.width || this.canvas.height !== this.height) {
+      this.resize(this.canvas.width, this.canvas.height);
     }
 
-    this.safeDraw("low health vignette", () => this.drawLowHealthVignette(state));
-    if (state.bannerText) {
-      this.safeDraw("banner", () => this.drawBanner(state.bannerText));
-    }
-    this.safeDraw("hull integrity", () => this.drawHullIntegrity(state));
-    this.safeDraw("damage flash", () => this.drawDamageFlash());
-    this.safeDraw("kill flash", () => this.drawKillFlash());
-    this.safeDraw("chromatic aberration", () => this.applyChromaticAberration());
-    this.safeDraw("scanlines", () => this.drawScanlines());
+    const debug = ensureDebugChannel();
+    this._drawCalls = 0;
+    debug.drawCalls = 0;
+    debug.glErrors = this._glErrors;
+
+    this.safeGL("frame", () => {
+      this.renderScenePass(state);
+      this.renderBloomPass();
+      this.renderPostPass();
+    });
+
+    debug.drawCalls = this._drawCalls;
+    debug.glErrors = this._glErrors;
   }
 
-  normalizeState(gameState) {
-    const ship = gameState.ship ?? null;
-    const maxShield =
-      isFiniteNumber(gameState.maxShield) && gameState.maxShield > 0
-        ? gameState.maxShield
-        : ship?.stats?.shieldMax ?? 100;
-    const shield = isFiniteNumber(gameState.shield) ? gameState.shield : ship?.shield ?? 0;
-
-    return {
-      bullets: Array.isArray(gameState.bullets) ? gameState.bullets : [],
-      asteroids: Array.isArray(gameState.asteroids) ? gameState.asteroids : [],
-      crystals: Array.isArray(gameState.crystals) ? gameState.crystals : [],
-      particles: Array.isArray(gameState.particles) ? gameState.particles : [],
-      screenWidth: isFiniteNumber(gameState.screenWidth) && gameState.screenWidth > 0 ? gameState.screenWidth : this.width,
-      screenHeight: isFiniteNumber(gameState.screenHeight) && gameState.screenHeight > 0 ? gameState.screenHeight : this.height,
-      ship,
-      bannerText: gameState.bannerText ?? gameState.waveMessage ?? "",
-      shield,
-      maxShield,
-      combo: Math.max(0, gameState.combo ?? 0),
-      comboTimer: Math.max(0, gameState.comboTimer ?? 0),
-    };
-  }
-
-  getHullMetrics(gameState) {
-    const maxHull = Math.max(1, gameState.maxShield ?? gameState.ship?.stats?.shieldMax ?? 100);
-    const hull = clamp(gameState.shield ?? gameState.ship?.shield ?? 0, 0, maxHull);
-    return {
-      hull,
-      maxHull,
-      ratio: clamp(hull / maxHull, 0, 1),
-    };
-  }
-
-  getHullColorProfile(ratio) {
-    if (ratio <= 0.15) {
-      return {
-        start: mixColors(this.palette.dangerRed, this.palette.textHigh, 0.22),
-        end: this.palette.dangerRed,
-        glow: this.palette.dangerRed,
-      };
+  renderScenePass(state) {
+    const { gl } = this;
+    const scene = this._framebuffers.scene;
+    if (!scene) {
+      return;
     }
 
-    if (ratio <= 0.4) {
-      return {
-        start: mixColors(this.palette.accentGold, this.palette.textHigh, 0.18),
-        end: this.palette.accentGold,
-        glow: this.palette.accentGold,
-      };
-    }
-
-    return {
-      start: mixColors(this.palette.primaryCyan, this.palette.textHigh, 0.18),
-      end: this.palette.primaryCyan,
-      glow: this.palette.primaryCyan,
-    };
-  }
-
-  drawBackground(gameState) {
-    const { ctx } = this;
-    const ship = gameState.ship;
+    const ship = state.ship;
     const shipX = ship?.x ?? this.width * 0.5;
     const shipY = ship?.y ?? this.height * 0.5;
-    const offsetX = shipX - this.width * 0.5;
-    const offsetY = shipY - this.height * 0.5;
-    const overscan = Math.ceil(Math.max(Math.abs(this.shakeX), Math.abs(this.shakeY), 24));
+    this._backgroundOffset[0] = (this.width * 0.5) - shipX;
+    this._backgroundOffset[1] = (this.height * 0.5) - shipY;
 
-    this.ensureBackgroundGradients();
-
-    ctx.fillStyle = this._bgGradient;
-    ctx.fillRect(-overscan, -overscan, this.width + overscan * 2, this.height + overscan * 2);
-
-    this.drawNebula(offsetX, offsetY);
-    this.drawStarLayers(offsetX, offsetY);
-    this.drawReactiveGrid(gameState);
-
-    ctx.fillStyle = this._vignetteGradient;
-    ctx.fillRect(-overscan, -overscan, this.width + overscan * 2, this.height + overscan * 2);
-  }
-
-  ensureBackgroundGradients() {
-    if (
-      this._bgGradient &&
-      this._vignetteGradient &&
-      this._gradientWidth === this.width &&
-      this._gradientHeight === this.height
-    ) {
-      return;
-    }
-
-    const { ctx } = this;
-    this._gradientWidth = this.width;
-    this._gradientHeight = this.height;
-
-    const background = ctx.createLinearGradient(0, 0, this.width, this.height);
-    background.addColorStop(0, this.palette.bgVoid);
-    background.addColorStop(0.52, this.palette.bgPanel);
-    background.addColorStop(1, this.palette.secondaryMuted);
-    this._bgGradient = background;
-
-    const vignette = ctx.createRadialGradient(
-      this.width * 0.5,
-      this.height * 0.5,
-      Math.min(this.width, this.height) * 0.14,
-      this.width * 0.5,
-      this.height * 0.5,
-      Math.max(this.width, this.height) * 0.74
+    gl.bindFramebuffer(gl.FRAMEBUFFER, scene.framebuffer);
+    this.setViewport(scene.width, scene.height);
+    gl.clearColor(
+      this.paletteFloat.bgVoid[0],
+      this.paletteFloat.bgVoid[1],
+      this.paletteFloat.bgVoid[2],
+      1
     );
-    vignette.addColorStop(0, withAlpha(this.palette.bgVoid, 0));
-    vignette.addColorStop(1, withAlpha(this.palette.bgVoid, 0.62));
-    this._vignetteGradient = vignette;
+    gl.clear(gl.COLOR_BUFFER_BIT);
+
+    this.drawStarfield();
+    this.drawGrid(state);
+    this.drawSpriteBatches(state);
+    this.drawParticles(state);
   }
 
-  drawNebula(offsetX, offsetY) {
-    const { ctx } = this;
-    const nebulae = [
-      {
-        x: this.width * 0.24 - offsetX * 0.028,
-        y: this.height * 0.3 - offsetY * 0.018,
-        radius: 220,
-        color: withAlpha(this.palette.primaryCyan, 0.08),
-      },
-      {
-        x: this.width * 0.8 - offsetX * 0.036,
-        y: this.height * 0.68 - offsetY * 0.024,
-        radius: 260,
-        color: withAlpha(this.palette.comboMagenta, 0.055),
-      },
-      {
-        x: this.width * 0.58 - offsetX * 0.018,
-        y: this.height * 0.18 - offsetY * 0.014,
-        radius: 170,
-        color: withAlpha(this.palette.accentGold, 0.05),
-      },
-    ];
+  renderBloomPass() {
+    const { gl } = this;
+    const scene = this._framebuffers.scene;
+    const bright = this._framebuffers.bright;
+    const blur = this._framebuffers.blur;
+    const composite = this._framebuffers.composite;
 
-    ctx.save();
-    try {
-      ctx.globalCompositeOperation = "lighter";
-
-      for (const nebula of nebulae) {
-        const gradient = ctx.createRadialGradient(nebula.x, nebula.y, 0, nebula.x, nebula.y, nebula.radius);
-        gradient.addColorStop(0, nebula.color);
-        gradient.addColorStop(1, withAlpha(this.palette.bgVoid, 0));
-        ctx.fillStyle = gradient;
-        ctx.beginPath();
-        ctx.arc(nebula.x, nebula.y, nebula.radius, 0, TAU);
-        ctx.fill();
-      }
-    } finally {
-      ctx.restore();
-    }
-  }
-
-  drawStarLayers(offsetX, offsetY) {
-    const { ctx } = this;
-    ctx.save();
-    try {
-      for (const layer of this.starLayers) {
-        const buffer = layer?.buffer;
-        const layerWidth = buffer?.width ?? this.width;
-        const layerHeight = buffer?.height ?? this.height;
-        if (!buffer || layerWidth <= 0 || layerHeight <= 0) {
-          continue;
-        }
-
-        const drawX = -wrap(offsetX * (layer.parallax ?? 0), layerWidth);
-        const drawY = -wrap(offsetY * (layer.parallax ?? 0) * 0.72, layerHeight);
-
-        for (let x = drawX; x < this.width; x += layerWidth) {
-          for (let y = drawY; y < this.height; y += layerHeight) {
-            ctx.drawImage(buffer, x, y, layerWidth, layerHeight);
-          }
-        }
-      }
-    } finally {
-      ctx.restore();
-    }
-  }
-
-  drawReactiveGrid(gameState = {}) {
-    const { ctx } = this;
-    this.ensureGridCache();
-
-    const columns = this._gridColumns;
-    const rows = this._gridRows;
-    const pointCount = this._gridPointCount;
-    const baseX = this._gridBaseX;
-    const baseY = this._gridBaseY;
-    const currentX = this._gridCurrentX;
-    const currentY = this._gridCurrentY;
-    if (!baseX || !baseY || !currentX || !currentY || columns <= 0 || rows <= 0) {
+    if (!scene || !bright || !blur || !composite) {
       return;
     }
 
-    currentX.set(baseX);
-    currentY.set(baseY);
-    this.applyEntityGridOffsets(this.collectGridEntities(gameState));
-    this.applyRippleGridOffsets();
-    this.clampGridOffsets();
+    this.useProgram(this._bloomProgram);
+    gl.bindVertexArray(this._fullScreenVao);
+    gl.disable(gl.BLEND);
 
-    ctx.save();
-    try {
-      ctx.strokeStyle = withAlpha("#003333", 0.92);
-      ctx.fillStyle = withAlpha("#003333", 0.8);
-      ctx.lineWidth = 1;
-      ctx.shadowColor = withAlpha("#003333", 0.75);
-      ctx.shadowBlur = 6;
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, scene.texture);
+    gl.uniform1i(this._bloomProgram.uniforms.uScene, 0);
+    gl.uniform1f(this._bloomProgram.uniforms.uThreshold, 0.7);
 
-      ctx.beginPath();
-      for (let row = 0; row < rows; row += 1) {
-        const rowOffset = row * columns;
-        ctx.moveTo(currentX[rowOffset], currentY[rowOffset]);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, bright.framebuffer);
+    this.setViewport(bright.width, bright.height);
+    gl.uniform1i(this._bloomProgram.uniforms.uMode, 0);
+    gl.uniform2f(this._bloomProgram.uniforms.uTexel, 1 / bright.width, 1 / bright.height);
+    gl.uniform2f(this._bloomProgram.uniforms.uBlurDirection, 1, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    this.trackDrawCall();
 
-        for (let column = 1; column < columns; column += 1) {
-          const index = rowOffset + column;
-          ctx.lineTo(currentX[index], currentY[index]);
-        }
-      }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, blur.framebuffer);
+    this.setViewport(blur.width, blur.height);
+    gl.bindTexture(gl.TEXTURE_2D, bright.texture);
+    gl.uniform1i(this._bloomProgram.uniforms.uMode, 1);
+    gl.uniform2f(this._bloomProgram.uniforms.uTexel, 1 / bright.width, 1 / bright.height);
+    gl.uniform2f(this._bloomProgram.uniforms.uBlurDirection, 1, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    this.trackDrawCall();
 
-      for (let column = 0; column < columns; column += 1) {
-        ctx.moveTo(currentX[column], currentY[column]);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, bright.framebuffer);
+    this.setViewport(bright.width, bright.height);
+    gl.bindTexture(gl.TEXTURE_2D, blur.texture);
+    gl.uniform1i(this._bloomProgram.uniforms.uMode, 1);
+    gl.uniform2f(this._bloomProgram.uniforms.uBlurDirection, 0, 1);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    this.trackDrawCall();
 
-        for (let row = 1; row < rows; row += 1) {
-          const index = row * columns + column;
-          ctx.lineTo(currentX[index], currentY[index]);
-        }
-      }
-      ctx.stroke();
-
-      ctx.shadowBlur = 0;
-      for (let index = 0; index < pointCount; index += 1) {
-        ctx.fillRect(currentX[index] - 0.6, currentY[index] - 0.6, 1.2, 1.2);
-      }
-    } finally {
-      ctx.restore();
-    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, composite.framebuffer);
+    this.setViewport(composite.width, composite.height);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, scene.texture);
+    gl.uniform1i(this._bloomProgram.uniforms.uScene, 0);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, bright.texture);
+    gl.uniform1i(this._bloomProgram.uniforms.uBloom, 1);
+    gl.uniform1i(this._bloomProgram.uniforms.uMode, 2);
+    gl.uniform2f(this._bloomProgram.uniforms.uTexel, 1 / composite.width, 1 / composite.height);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    this.trackDrawCall();
   }
 
-  getGridPointOffset(baseX, baseY, entities = []) {
-    let offsetX = 0;
-    let offsetY = 0;
-
-    for (const entity of entities) {
-      const entityX = entity?.x;
-      const entityY = entity?.y;
-      if (!isFiniteNumber(entityX) || !isFiniteNumber(entityY)) {
-        continue;
-      }
-
-      const dx = entityX - baseX;
-      const dy = entityY - baseY;
-      const distance = Math.hypot(dx, dy);
-      if (!distance || distance > GRID_PULL_RADIUS) {
-        continue;
-      }
-
-      const pull = (1 - distance / GRID_PULL_RADIUS) * GRID_MAX_DISPLACEMENT;
-      offsetX += (dx / distance) * pull;
-      offsetY += (dy / distance) * pull;
-    }
-
-    if (Array.isArray(this._gridRipples)) {
-      for (const ripple of this._gridRipples) {
-        const rippleX = ripple?.x;
-        const rippleY = ripple?.y;
-        if (!isFiniteNumber(rippleX) || !isFiniteNumber(rippleY)) {
-          continue;
-        }
-
-        const dx = baseX - rippleX;
-        const dy = baseY - rippleY;
-        const distance = Math.hypot(dx, dy) || 1;
-        const decay = 1 - clamp((ripple.age ?? 0) / (ripple.duration ?? GRID_RIPPLE_DURATION), 0, 1);
-        const wave = Math.sin(distance * (ripple.frequency ?? GRID_RIPPLE_FREQUENCY) - (ripple.age ?? 0) * 16);
-        const displacement = (ripple.amplitude ?? GRID_RIPPLE_AMPLITUDE) * wave * decay;
-
-        offsetX += (dx / distance) * displacement;
-        offsetY += (dy / distance) * displacement;
-      }
-    }
-
-    const maxOffset = GRID_MAX_DISPLACEMENT + GRID_RIPPLE_AMPLITUDE;
-    const distance = Math.hypot(offsetX, offsetY);
-    if (distance > maxOffset && distance > 0) {
-      const scale = maxOffset / distance;
-      offsetX *= scale;
-      offsetY *= scale;
-    }
-
-    return {
-      x: offsetX,
-      y: offsetY,
-    };
-  }
-
-  drawLowHealthVignette(gameState) {
-    const { ctx } = this;
-    const { ratio } = this.getHullMetrics(gameState);
-    if (ratio >= 0.25) {
+  renderPostPass() {
+    const { gl } = this;
+    const composite = this._framebuffers.composite;
+    if (!composite) {
       return;
     }
 
-    const intensity = clamp((0.25 - ratio) / 0.25, 0, 1);
-    const pulse = 0.7 + (Math.sin(this.time * 5.5) * 0.5 + 0.5) * 0.6;
-    const edgeAlpha = intensity * (0.08 + pulse * 0.08);
-    const centerX = this.width * 0.5;
-    const centerY = this.height * 0.5;
-    const gradient = ctx.createRadialGradient(
-      centerX,
-      centerY,
-      Math.min(this.width, this.height) * 0.34,
-      centerX,
-      centerY,
-      Math.max(this.width, this.height) * 0.82
-    );
+    const chromatic =
+      this._chromaticAberrationDuration > 0
+        ? clamp(this._chromaticAberrationTimer / this._chromaticAberrationDuration, 0, 1)
+        : 0;
+    const damageFlash =
+      this._damageFlashDuration > 0
+        ? clamp(this._damageFlashTimer / this._damageFlashDuration, 0, 1)
+        : 0;
+    const killFlash =
+      this._killFlashDuration > 0
+        ? clamp((this._killFlashTimer / this._killFlashDuration) * this._killFlashIntensity, 0, 1)
+        : 0;
 
-    gradient.addColorStop(0, withAlpha(this.palette.dangerRed, 0));
-    gradient.addColorStop(0.72, withAlpha(this.palette.dangerRed, edgeAlpha * 0.18));
-    gradient.addColorStop(1, withAlpha(this.palette.dangerRed, edgeAlpha));
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    this.setViewport(this.width, this.height);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.disable(gl.BLEND);
 
-    ctx.save();
-    try {
-      ctx.fillStyle = gradient;
-      ctx.fillRect(0, 0, this.width, this.height);
-
-      ctx.strokeStyle = withAlpha(this.palette.dangerRed, edgeAlpha * 0.72);
-      ctx.lineWidth = 18;
-      ctx.shadowColor = withAlpha(this.palette.dangerRed, edgeAlpha);
-      ctx.shadowBlur = 32;
-      ctx.beginPath();
-      ctx.roundRect(18, 18, this.width - 36, this.height - 36, 28);
-      ctx.stroke();
-    } finally {
-      ctx.restore();
-    }
+    this.useProgram(this._postProgram);
+    gl.bindVertexArray(this._fullScreenVao);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, composite.texture);
+    gl.uniform1i(this._postProgram.uniforms.uScene, 0);
+    gl.uniform2f(this._postProgram.uniforms.uResolution, this.width, this.height);
+    gl.uniform1f(this._postProgram.uniforms.uTime, this.time);
+    gl.uniform1f(this._postProgram.uniforms.uChromatic, chromatic);
+    gl.uniform1f(this._postProgram.uniforms.uDamageFlash, damageFlash);
+    gl.uniform1f(this._postProgram.uniforms.uKillFlash, killFlash);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    this.trackDrawCall();
   }
 
-  drawDamageFlash() {
-    if (this._damageFlashTimer <= 0) {
-      return;
-    }
+  drawStarfield() {
+    const { gl } = this;
+    this.useProgram(this._backgroundProgram);
+    this.setAlphaBlend();
+    gl.uniformMatrix3fv(this._backgroundProgram.uniforms.uProjection, false, this._projectionMatrix);
+    gl.uniform2f(this._backgroundProgram.uniforms.uResolution, this.width, this.height);
+    gl.uniform2fv(this._backgroundProgram.uniforms.uBackgroundOffset, this._backgroundOffset);
+    gl.uniform1i(this._backgroundProgram.uniforms.uEntityCount, 0);
+    gl.uniform4fv(this._backgroundProgram.uniforms.uEntityData, new Float32Array(GRID_MAX_ENTITIES * 4));
+    gl.uniform1i(this._backgroundProgram.uniforms.uRippleCount, 0);
+    gl.uniform4fv(this._backgroundProgram.uniforms.uRippleData, new Float32Array(GRID_MAX_RIPPLES * 4));
+    gl.uniform1f(this._backgroundProgram.uniforms.uTime, this.time);
+    gl.uniform4fv(this._backgroundProgram.uniforms.uColorA, this.paletteFloat.textLow);
+    gl.uniform4fv(this._backgroundProgram.uniforms.uColorB, this.paletteFloat.textHigh);
+    gl.uniform4fv(this._backgroundProgram.uniforms.uNebulaA, this.paletteFloat.bgPanel);
+    gl.uniform4fv(this._backgroundProgram.uniforms.uNebulaB, this.paletteFloat.primaryCyan);
+    gl.uniform4fv(this._backgroundProgram.uniforms.uGridBase, this.paletteFloat.secondaryMuted);
+    gl.uniform4fv(this._backgroundProgram.uniforms.uGridAccent, this.paletteFloat.primaryCyan);
 
-    const { ctx } = this;
-    ctx.save();
-    try {
-      ctx.fillStyle = withAlpha(this.palette.dangerRed, 0.15);
-      ctx.fillRect(0, 0, this.width, this.height);
-    } finally {
-      ctx.restore();
-    }
+    gl.uniform1i(this._backgroundProgram.uniforms.uMode, 1);
+    gl.bindVertexArray(this._nebulaVao);
+    gl.drawArrays(gl.POINTS, 0, this._nebulaCount);
+    this.trackDrawCall();
+
+    gl.uniform1i(this._backgroundProgram.uniforms.uMode, 0);
+    gl.bindVertexArray(this._starVao);
+    gl.drawArrays(gl.POINTS, 0, this._starCount);
+    this.trackDrawCall();
   }
 
-  drawHullIntegrity(gameState) {
-    const { ctx } = this;
-    const { hull, maxHull, ratio } = this.getHullMetrics(gameState);
-    const barWidth = 240;
-    const barHeight = 14;
-    const x = this.width * 0.5 - barWidth * 0.5;
-    const y = this.height - 42;
-    const colors = this.getHullColorProfile(ratio);
-    const pulse = ratio <= 0.15 ? 0.82 + (Math.sin(this.time * 7) * 0.5 + 0.5) * 0.3 : 1;
+  drawGrid(state) {
+    const { gl } = this;
+    const entityCount = this.packGridEntities(state);
+    const rippleCount = this.packGridRipples();
 
-    ctx.save();
-    try {
-      ctx.fillStyle = withAlpha(this.palette.bgPanel, 0.88);
-      ctx.strokeStyle = withAlpha(colors.glow, 0.3);
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      ctx.roundRect(x - 18, y - 22, barWidth + 36, 50, 18);
-      ctx.fill();
-      ctx.stroke();
+    this.useProgram(this._backgroundProgram);
+    this.setAlphaBlend();
+    gl.uniform1i(this._backgroundProgram.uniforms.uMode, 2);
+    gl.uniformMatrix3fv(this._backgroundProgram.uniforms.uProjection, false, this._projectionMatrix);
+    gl.uniform2f(this._backgroundProgram.uniforms.uResolution, this.width, this.height);
+    gl.uniform2f(this._backgroundProgram.uniforms.uBackgroundOffset, 0, 0);
+    gl.uniform1i(this._backgroundProgram.uniforms.uEntityCount, entityCount);
+    gl.uniform4fv(this._backgroundProgram.uniforms.uEntityData, this._gridEntityData);
+    gl.uniform1i(this._backgroundProgram.uniforms.uRippleCount, rippleCount);
+    gl.uniform4fv(this._backgroundProgram.uniforms.uRippleData, this._gridRippleData);
+    gl.uniform1f(this._backgroundProgram.uniforms.uTime, this.time);
+    gl.uniform4fv(this._backgroundProgram.uniforms.uColorA, this.paletteFloat.textLow);
+    gl.uniform4fv(this._backgroundProgram.uniforms.uColorB, this.paletteFloat.textHigh);
+    gl.uniform4fv(this._backgroundProgram.uniforms.uNebulaA, this.paletteFloat.bgPanel);
+    gl.uniform4fv(this._backgroundProgram.uniforms.uNebulaB, this.paletteFloat.primaryCyan);
+    gl.uniform4fv(this._backgroundProgram.uniforms.uGridBase, this.paletteFloat.secondaryMuted);
+    gl.uniform4fv(this._backgroundProgram.uniforms.uGridAccent, this.paletteFloat.primaryCyan);
 
-      ctx.fillStyle = withAlpha(this.palette.secondaryMuted, 0.9);
-      ctx.beginPath();
-      ctx.roundRect(x, y, barWidth, barHeight, 8);
-      ctx.fill();
-
-      const fillWidth = Math.max(0, barWidth * ratio);
-      if (fillWidth > 0) {
-        const gradient = ctx.createLinearGradient(x, y, x + fillWidth, y);
-        gradient.addColorStop(0, colors.start);
-        gradient.addColorStop(1, colors.end);
-        ctx.fillStyle = gradient;
-        ctx.shadowColor = colors.glow;
-        ctx.shadowBlur = 18 * pulse;
-        ctx.beginPath();
-        ctx.roundRect(x, y, Math.max(6, fillWidth), barHeight, Math.min(8, barHeight * 0.5));
-        ctx.fill();
-      }
-
-      ctx.shadowBlur = 0;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.font = '700 12px "Avenir Next Condensed", "Trebuchet MS", sans-serif';
-      ctx.fillStyle = withAlpha(this.palette.textLow, 0.96);
-      ctx.fillText("HULL INTEGRITY", this.width * 0.5, y - 11);
-
-      ctx.textAlign = "right";
-      ctx.fillStyle = colors.end;
-      ctx.fillText(`${Math.round((hull / Math.max(1, maxHull)) * 100)}%`, x + barWidth, y - 11);
-    } finally {
-      ctx.restore();
-    }
+    gl.bindVertexArray(this._gridVao);
+    gl.drawArrays(gl.LINES, 0, this._gridVertexCount);
+    this.trackDrawCall();
   }
 
-  drawShip(ship, gameState) {
-    if (!ship || ship.active === false) {
-      return;
-    }
+  packGridEntities(state) {
+    this._gridEntityData.fill(0);
+    const candidates = [];
+    const ship = state.ship;
 
-    const { ctx } = this;
-    const radius = ship.radius ?? 16;
-    const thrustIntensity = getThrustIntensity(ship);
-    const invincible = Boolean(ship.isInvincible) || (ship.invincibleTimer ?? 0) > 0;
-    const blinkAlpha = invincible && Math.floor(this.time / 0.1) % 2 === 1 ? 0.3 : 1;
-    const damageFlashActive = (ship.damageFlashTimer ?? 0) > 0;
-    const shipStroke = damageFlashActive ? this.palette.dangerRed : this.palette.primaryCyan;
-    const shipFill = damageFlashActive
-      ? withAlpha(this.palette.dangerRed, 0.18)
-      : withAlpha(this.palette.primaryCyan, 0.14);
-    const cockpitFill = damageFlashActive ? this.palette.textHigh : this.palette.textHigh;
-    const shipShadow = damageFlashActive ? this.palette.dangerRed : this.palette.primaryCyan;
-
-    ctx.save();
-    try {
-      ctx.translate(ship.x ?? this.width * 0.5, ship.y ?? this.height * 0.5);
-      ctx.rotate(normalizeRotation(ship.rotation));
-      ctx.globalAlpha = blinkAlpha;
-
-      if (thrustIntensity > 0) {
-        const flameLength = radius * (1.2 + 0.45 * Math.sin(this.time * 34)) * thrustIntensity;
-        ctx.fillStyle = withAlpha(this.palette.accentGold, 0.88);
-        ctx.shadowColor = mixColors(this.palette.accentGold, this.palette.dangerRed, 0.18);
-        ctx.shadowBlur = 18;
-        ctx.beginPath();
-        ctx.moveTo(-radius * 1.05, 0);
-        ctx.lineTo(-radius * 0.35, radius * 0.4);
-        ctx.lineTo(-radius - flameLength, 0);
-        ctx.lineTo(-radius * 0.35, -radius * 0.4);
-        ctx.closePath();
-        ctx.fill();
-
-        ctx.fillStyle = withAlpha(this.palette.textHigh, 0.92);
-        ctx.beginPath();
-        ctx.moveTo(-radius * 0.85, 0);
-        ctx.lineTo(-radius * 0.25, radius * 0.22);
-        ctx.lineTo(-radius * 0.75 - flameLength * 0.65, 0);
-        ctx.lineTo(-radius * 0.25, -radius * 0.22);
-        ctx.closePath();
-        ctx.fill();
-      }
-
-      ctx.shadowColor = shipShadow;
-      ctx.shadowBlur = 22;
-      ctx.fillStyle = shipFill;
-      ctx.strokeStyle = shipStroke;
-      ctx.lineWidth = 2.2;
-      ctx.beginPath();
-      ctx.moveTo(radius * 1.25, 0);
-      ctx.lineTo(-radius * 0.8, radius * 0.78);
-      ctx.lineTo(-radius * 0.34, 0);
-      ctx.lineTo(-radius * 0.8, -radius * 0.78);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.fillStyle = cockpitFill;
-      ctx.beginPath();
-      ctx.moveTo(radius * 0.25, 0);
-      ctx.lineTo(-radius * 0.25, radius * 0.28);
-      ctx.lineTo(-radius * 0.25, -radius * 0.28);
-      ctx.closePath();
-      ctx.fill();
-    } finally {
-      ctx.restore();
-    }
-
-    const shieldRatio = clamp((gameState.shield ?? 0) / Math.max(1, gameState.maxShield ?? 100), 0, 1);
-    if (shieldRatio > 0.01) {
-      ctx.save();
-      try {
-        ctx.translate(ship.x ?? this.width * 0.5, ship.y ?? this.height * 0.5);
-        ctx.globalAlpha = blinkAlpha;
-        ctx.strokeStyle = withAlpha(this.palette.primaryCyan, 0.08 + shieldRatio * 0.18);
-        ctx.lineWidth = 2.4;
-        ctx.shadowColor = this.palette.primaryCyan;
-        ctx.shadowBlur = 24;
-        ctx.beginPath();
-        ctx.arc(0, 0, radius + 6 + Math.sin(this.time * 4) * 1.5, 0, TAU);
-        ctx.stroke();
-      } finally {
-        ctx.restore();
-      }
-    }
-  }
-
-  drawAsteroids(asteroids) {
-    const { ctx } = this;
-
-    for (const asteroid of asteroids) {
-      let saved = false;
-      try {
-        if (!asteroid || asteroid.active === false) {
-          continue;
-        }
-
-        const hasVertices = Array.isArray(asteroid.vertices) && asteroid.vertices.length >= 3;
-        const shape = hasVertices ? null : this.getAsteroidShape(asteroid);
-        const points = hasVertices ? asteroid.vertices : shape?.points;
-        if (!Array.isArray(points) || points.length < 3) {
-          continue;
-        }
-
-        ctx.save();
-        saved = true;
-        ctx.translate(asteroid.x ?? 0, asteroid.y ?? 0);
-        ctx.rotate(normalizeRotation(asteroid.rotation) + (shape?.spin ?? 0) * this.time * 0.08);
-        ctx.fillStyle = withAlpha(this.palette.asteroidFill, 0.32);
-        ctx.strokeStyle = this.palette.asteroid;
-        ctx.lineWidth = asteroid.size === "small" ? 1.5 : 2.2;
-        ctx.shadowColor = withAlpha(this.palette.textLow, 0.24);
-        ctx.shadowBlur = 10;
-        ctx.beginPath();
-
-        points.forEach((point, index) => {
-          if (!point) {
-            return;
-          }
-
-          if (index === 0) {
-            ctx.moveTo(point.x ?? 0, point.y ?? 0);
-          } else {
-            ctx.lineTo(point.x ?? 0, point.y ?? 0);
-          }
-        });
-
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-
-        const pointCount = points.length;
-        const detailA = points[1 % pointCount];
-        const detailB = points[4 % pointCount];
-        const detailC = points[7 % pointCount];
-
-        if (detailA && detailB && detailC) {
-          ctx.strokeStyle = withAlpha(this.palette.textHigh, 0.12);
-          ctx.lineWidth = 1;
-          ctx.beginPath();
-          ctx.moveTo((detailA.x ?? 0) * 0.35, (detailA.y ?? 0) * 0.35);
-          ctx.lineTo((detailB.x ?? 0) * 0.2, (detailB.y ?? 0) * 0.2);
-          ctx.lineTo((detailC.x ?? 0) * 0.3, (detailC.y ?? 0) * 0.3);
-          ctx.stroke();
-        }
-      } catch (error) {
-        this.logDrawError("asteroid", error);
-      } finally {
-        if (saved) {
-          ctx.restore();
-        }
-      }
-    }
-  }
-
-  getAsteroidShape(asteroid) {
-    if (this.asteroidShapes.has(asteroid)) {
-      return this.asteroidShapes.get(asteroid);
-    }
-
-    const radius = asteroid.radius ?? 28;
-    const points = [];
-    const segments = Math.max(9, Math.round(radius / 4));
-    const seed = Math.random() * 1000;
-
-    for (let index = 0; index < segments; index += 1) {
-      const angle = (index / segments) * TAU;
-      const variance = 0.7 + Math.sin(seed + angle * 3.7) * 0.12 + Math.random() * 0.22;
-      const distance = radius * variance;
-      points.push({
-        x: Math.cos(angle) * distance,
-        y: Math.sin(angle) * distance,
+    if (ship?.active !== false && isFiniteNumber(ship?.x) && isFiniteNumber(ship?.y)) {
+      candidates.push({
+        x: ship.x,
+        y: ship.y,
+        radius: Math.max(GRID_PULL_RADIUS * 0.75, (ship.radius ?? 16) * 7),
+        intensity: 1.0,
       });
     }
 
-    const shape = {
-      spin: randomBetween(-1.2, 1.2),
-      points,
-    };
-    this.asteroidShapes.set(asteroid, shape);
-    return shape;
+    for (const asteroid of state.asteroids) {
+      if (!asteroid || asteroid.active === false) {
+        continue;
+      }
+
+      const radius = asteroid.radius ?? 18;
+      candidates.push({
+        x: asteroid.x ?? 0,
+        y: asteroid.y ?? 0,
+        radius: clamp(radius * 4.6, 80, 260),
+        intensity:
+          asteroid.size === "large" || asteroid.entityType === "boss"
+            ? 1
+            : asteroid.size === "medium"
+              ? 0.82
+              : asteroid.size === "mine"
+                ? 0.9
+                : 0.62,
+      });
+    }
+
+    for (const crystal of state.crystals) {
+      if (!crystal || crystal.active === false) {
+        continue;
+      }
+
+      candidates.push({
+        x: crystal.x ?? 0,
+        y: crystal.y ?? 0,
+        radius: 72,
+        intensity: 0.28,
+      });
+    }
+
+    for (const effect of state.bombEffects) {
+      if (!effect?.active) {
+        continue;
+      }
+
+      candidates.push({
+        x: effect.x ?? 0,
+        y: effect.y ?? 0,
+        radius: Math.max(100, effect.radius ?? 0),
+        intensity: 1.2,
+      });
+    }
+
+    sortByInfluence(candidates);
+
+    const count = Math.min(GRID_MAX_ENTITIES, candidates.length);
+    for (let index = 0; index < count; index += 1) {
+      const offset = index * 4;
+      const candidate = candidates[index];
+      this._gridEntityData[offset] = candidate.x ?? 0;
+      this._gridEntityData[offset + 1] = candidate.y ?? 0;
+      this._gridEntityData[offset + 2] = candidate.radius ?? GRID_PULL_RADIUS;
+      this._gridEntityData[offset + 3] = candidate.intensity ?? 0.5;
+    }
+
+    return count;
   }
 
-  drawCrystals(crystals) {
-    const { ctx } = this;
-    const crystalProfiles = {
-      1: { scale: 1, glow: 16 },
-      2: { scale: 1.3, glow: 22 },
-      3: { scale: 1.6, glow: 30 },
-    };
+  packGridRipples() {
+    this._gridRippleData.fill(0);
+    const count = Math.min(GRID_MAX_RIPPLES, this._gridRipples.length);
+
+    for (let index = 0; index < count; index += 1) {
+      const ripple = this._gridRipples[index];
+      const offset = index * 4;
+      const progress = clamp((ripple?.age ?? 0) / Math.max(0.001, ripple?.duration ?? GRID_RIPPLE_DURATION), 0, 1);
+      this._gridRippleData[offset] = ripple?.x ?? 0;
+      this._gridRippleData[offset + 1] = ripple?.y ?? 0;
+      this._gridRippleData[offset + 2] = ripple?.amplitude ?? GRID_RIPPLE_AMPLITUDE;
+      this._gridRippleData[offset + 3] = progress;
+    }
+
+    for (let index = count; index < GRID_MAX_RIPPLES; index += 1) {
+      const offset = index * 4;
+      this._gridRippleData.set(IDENTITY_RIPPLE, offset);
+    }
+
+    return count;
+  }
+
+  drawSpriteBatches(state) {
+    const bulletCount = this.packBulletInstances(state.bullets);
+    const asteroidCount = this.packAsteroidInstances(state.asteroids);
+    const crystalCount = this.packCrystalInstances(state.crystals);
+    const shipCount = this.packShipInstance(state.ship);
+
+    this.drawSpriteBatch(this._spriteBatches.bullets, bulletCount, 0);
+    this.drawSpriteBatch(this._spriteBatches.asteroids, asteroidCount, 0);
+    this.drawSpriteBatch(this._spriteBatches.crystals, crystalCount, 0);
+    this.drawSpriteBatch(
+      this._spriteBatches.ship,
+      shipCount,
+      this._shieldPulseDuration > 0
+        ? clamp(this._shieldPulseTimer / this._shieldPulseDuration, 0, 1)
+        : 0
+    );
+  }
+
+  packBulletInstances(bullets) {
+    const batch = this._spriteBatches.bullets;
+    let count = 0;
+
+    if (!Array.isArray(bullets)) {
+      batch.count = 0;
+      return 0;
+    }
+
+    for (const bullet of bullets) {
+      if (!bullet || bullet.active === false || count >= batch.maxInstances) {
+        continue;
+      }
+
+      const offset = count * SPRITE_INSTANCE_STRIDE;
+      const color = parseColorToArray(
+        bullet.color ?? (bullet.isEnemy ? this.palette.textHigh : this.palette.primaryCyan),
+        bullet.isEnemy ? this.paletteFloat.textHigh : this.paletteFloat.primaryCyan
+      );
+      const size = Math.max(2.5, (bullet.radius ?? 3) * (bullet.isEnemy ? 1.45 : 1.2));
+      const rotation = Math.atan2(bullet.vy ?? 0, bullet.vx ?? 0);
+
+      batch.data[offset] = bullet.x ?? 0;
+      batch.data[offset + 1] = bullet.y ?? 0;
+      batch.data[offset + 2] = size;
+      batch.data[offset + 3] = rotation;
+      batch.data[offset + 4] = color[0];
+      batch.data[offset + 5] = color[1];
+      batch.data[offset + 6] = color[2];
+      batch.data[offset + 7] = bullet.isEnemy ? 0.95 : 0.9;
+      batch.data[offset + 8] = SPRITE_SHAPE_CIRCLE;
+      count += 1;
+    }
+
+    batch.count = count;
+    return count;
+  }
+
+  packAsteroidInstances(asteroids) {
+    const batch = this._spriteBatches.asteroids;
+    let count = 0;
+
+    if (!Array.isArray(asteroids)) {
+      batch.count = 0;
+      return 0;
+    }
+
+    for (const asteroid of asteroids) {
+      if (!asteroid || asteroid.active === false || count >= batch.maxInstances) {
+        continue;
+      }
+
+      const offset = count * SPRITE_INSTANCE_STRIDE;
+      const color = parseColorToArray(
+        asteroid.color ?? pickAsteroidColor(asteroid, this.palette.comboMagenta),
+        this.paletteFloat.comboMagenta
+      );
+      const size = Math.max(10, (asteroid.radius ?? 12) * (asteroid.entityType === "boss" ? 1.18 : 1.1));
+
+      batch.data[offset] = asteroid.x ?? 0;
+      batch.data[offset + 1] = asteroid.y ?? 0;
+      batch.data[offset + 2] = size;
+      batch.data[offset + 3] = normalizeRotation(asteroid.rotation ?? asteroid.spin ?? 0);
+      batch.data[offset + 4] = color[0];
+      batch.data[offset + 5] = color[1];
+      batch.data[offset + 6] = color[2];
+      batch.data[offset + 7] = asteroid.entityType === "mine" ? 0.88 : 0.82;
+      batch.data[offset + 8] = SPRITE_SHAPE_ASTEROID;
+      count += 1;
+    }
+
+    batch.count = count;
+    return count;
+  }
+
+  packCrystalInstances(crystals) {
+    const batch = this._spriteBatches.crystals;
+    let count = 0;
+
+    if (!Array.isArray(crystals)) {
+      batch.count = 0;
+      return 0;
+    }
 
     for (const crystal of crystals) {
-      let saved = false;
-      try {
-        if (!crystal || crystal.active === false) {
-          continue;
-        }
-
-        const value = clamp(Math.round(crystal.value ?? 1), 1, 3);
-        const profile = crystalProfiles[value] ?? crystalProfiles[1];
-        const pulse = 0.9 + Math.sin(this.time * 6 + (crystal.x ?? 0) * 0.02) * 0.12;
-        const size = 8 * profile.scale * pulse;
-        const remainingLifetime = isFiniteNumber(crystal.remainingLifetime)
-          ? crystal.remainingLifetime
-          : isFiniteNumber(crystal.lifetime) && isFiniteNumber(crystal.age)
-            ? Math.max(0, crystal.lifetime - crystal.age)
-            : Infinity;
-        const fadeAlpha = remainingLifetime < 3 ? clamp(remainingLifetime / 3, 0, 1) : 1;
-
-        if (fadeAlpha <= 0) {
-          continue;
-        }
-
-        ctx.save();
-        saved = true;
-        ctx.translate(crystal.x ?? 0, crystal.y ?? 0);
-        ctx.rotate(Math.PI / 4 + this.time * 0.8);
-        ctx.globalAlpha = fadeAlpha;
-        ctx.shadowColor = this.palette.accentGold;
-        ctx.shadowBlur = profile.glow;
-        ctx.fillStyle = withAlpha(this.palette.accentGold, value >= 3 ? 0.42 : 0.32);
-        ctx.strokeStyle = this.palette.accentGold;
-        ctx.lineWidth = value >= 3 ? 2.2 : 1.8;
-        drawDiamond(ctx, size);
-        ctx.fill();
-        ctx.stroke();
-
-        if (value >= 3) {
-          ctx.globalAlpha = fadeAlpha * 0.55;
-          ctx.strokeStyle = withAlpha(this.palette.textHigh, 0.9);
-          ctx.lineWidth = 1.4;
-          ctx.beginPath();
-          ctx.arc(0, 0, size * 1.55 + Math.sin(this.time * 5 + (crystal.y ?? 0) * 0.015) * 1.4, 0, TAU);
-          ctx.stroke();
-        }
-
-        const sparkleCycle = (((this.time + (crystal.x ?? 0) * 0.01 + (crystal.y ?? 0) * 0.013) % 1.5) + 1.5) % 1.5;
-        const sparkleRatio = sparkleCycle / 1.5;
-        const sparklePulse = Math.pow(Math.max(0, 1 - Math.abs(sparkleRatio - 0.5) / 0.22), 1.7);
-        if (sparklePulse > 0.01) {
-          const flareLength = size * (1.1 + sparklePulse * 0.9);
-          ctx.save();
-          ctx.rotate(sparkleRatio * TAU);
-          ctx.globalAlpha = fadeAlpha * sparklePulse * 0.92;
-          ctx.strokeStyle = this.palette.textHigh;
-          ctx.lineWidth = value >= 3 ? 1.6 : 1.2;
-          ctx.shadowColor = this.palette.textHigh;
-          ctx.shadowBlur = profile.glow * 0.7;
-          ctx.beginPath();
-          ctx.moveTo(-flareLength, 0);
-          ctx.lineTo(flareLength, 0);
-          ctx.moveTo(0, -flareLength);
-          ctx.lineTo(0, flareLength);
-          ctx.stroke();
-          ctx.restore();
-        }
-
-        ctx.fillStyle = this.palette.textHigh;
-        ctx.globalAlpha = fadeAlpha * 0.85;
-        drawDiamond(ctx, size * 0.42);
-        ctx.fill();
-      } catch (error) {
-        this.logDrawError("crystal", error);
-      } finally {
-        if (saved) {
-          ctx.restore();
-        }
+      if (!crystal || crystal.active === false || count >= batch.maxInstances) {
+        continue;
       }
+
+      const offset = count * SPRITE_INSTANCE_STRIDE;
+      const color = parseColorToArray(crystal.color ?? this.palette.accentGold, this.paletteFloat.accentGold);
+      const pulse = 0.92 + Math.sin(this.time * 6 + (crystal.pulseOffset ?? 0)) * 0.12;
+      const size = Math.max(6, (crystal.radius ?? 6) * 2.1 * pulse);
+
+      batch.data[offset] = crystal.x ?? 0;
+      batch.data[offset + 1] = crystal.y ?? 0;
+      batch.data[offset + 2] = size;
+      batch.data[offset + 3] = normalizeRotation(crystal.rotation ?? 0);
+      batch.data[offset + 4] = color[0];
+      batch.data[offset + 5] = color[1];
+      batch.data[offset + 6] = color[2];
+      batch.data[offset + 7] = 0.9;
+      batch.data[offset + 8] = SPRITE_SHAPE_DIAMOND;
+      count += 1;
     }
+
+    batch.count = count;
+    return count;
   }
 
-  drawBullets(bullets) {
-    const { ctx } = this;
+  packShipInstance(ship) {
+    const batch = this._spriteBatches.ship;
+    if (!ship || ship.active === false) {
+      batch.count = 0;
+      return 0;
+    }
 
-    if (!Array.isArray(bullets) || bullets.length === 0) {
+    const offset = 0;
+    const damageFlashActive = (ship.damageFlashTimer ?? 0) > 0;
+    const invincible = Boolean(ship.isInvincible) || (ship.invincibleTimer ?? 0) > 0;
+    const thrust = getThrustIntensity(ship);
+    const color = damageFlashActive
+      ? this.paletteFloat.dangerRed
+      : invincible
+        ? this.paletteFloat.textHigh
+        : this.paletteFloat.primaryCyan;
+
+    batch.data[offset] = ship.x ?? this.width * 0.5;
+    batch.data[offset + 1] = ship.y ?? this.height * 0.5;
+    batch.data[offset + 2] = Math.max(14, (ship.radius ?? 18) * (1.26 + thrust * 0.08));
+    batch.data[offset + 3] = normalizeRotation(ship.rotation);
+    batch.data[offset + 4] = color[0];
+    batch.data[offset + 5] = color[1];
+    batch.data[offset + 6] = color[2];
+    batch.data[offset + 7] = 0.95;
+    batch.data[offset + 8] = SPRITE_SHAPE_SHIP;
+    batch.count = 1;
+    return 1;
+  }
+
+  drawSpriteBatch(batch, count, shieldPulse = 0) {
+    if (!batch || count <= 0) {
       return;
     }
 
-    const heads = [];
-    let hasTrails = false;
+    const { gl } = this;
+    this.useProgram(this._spriteProgram);
+    this.setAdditiveBlend();
 
-    ctx.save();
-    try {
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
-      ctx.lineWidth = 2.4;
-      ctx.strokeStyle = withAlpha(this.palette.primaryCyan, 0.52);
-      ctx.beginPath();
+    gl.uniformMatrix3fv(this._spriteProgram.uniforms.uProjection, false, this._projectionMatrix);
+    gl.uniform1f(this._spriteProgram.uniforms.uTime, this.time);
+    gl.uniform1f(this._spriteProgram.uniforms.uShieldPulse, shieldPulse);
 
-      for (const bullet of bullets) {
-        try {
-          if (!bullet || bullet.active === false) {
-            continue;
-          }
-
-          const x = isFiniteNumber(bullet.x) ? bullet.x : 0;
-          const y = isFiniteNumber(bullet.y) ? bullet.y : 0;
-          const radius = bullet.radius ?? 2.8;
-          if (!Array.isArray(bullet._trail)) {
-            bullet._trail = [];
-          }
-
-          const lastPoint = bullet._trail[bullet._trail.length - 1];
-          if (!lastPoint || lastPoint.x !== x || lastPoint.y !== y) {
-            bullet._trail.push({ x, y });
-            while (bullet._trail.length > 6) {
-              bullet._trail.shift();
-            }
-          }
-
-          if (bullet._trail.length > 1) {
-            const startIndex = Math.max(0, bullet._trail.length - 4);
-            const startPoint = bullet._trail[startIndex];
-            ctx.moveTo(startPoint?.x ?? x, startPoint?.y ?? y);
-            for (let index = startIndex + 1; index < bullet._trail.length; index += 1) {
-              const point = bullet._trail[index];
-              ctx.lineTo(point?.x ?? x, point?.y ?? y);
-            }
-            hasTrails = true;
-          } else {
-            const vx = bullet.vx ?? 0;
-            const vy = bullet.vy ?? 0;
-            const speed = Math.hypot(vx, vy);
-            if (speed > 0.01) {
-              const tailLength = Math.max(radius * 2.2, Math.min(14, speed * 0.02));
-              ctx.moveTo(x - (vx / speed) * tailLength, y - (vy / speed) * tailLength);
-              ctx.lineTo(x, y);
-              hasTrails = true;
-            }
-          }
-
-          heads.push({ x, y, radius });
-        } catch (error) {
-          this.logDrawError("bullet batch item", error);
-        }
-      }
-
-      if (hasTrails) {
-        ctx.globalCompositeOperation = "lighter";
-        ctx.stroke();
-      }
-
-      if (heads.length > 0) {
-        ctx.globalCompositeOperation = "lighter";
-        ctx.fillStyle = withAlpha(this.palette.primaryCyan, 0.22);
-        ctx.beginPath();
-        for (const head of heads) {
-          ctx.moveTo(head.x + head.radius * 2.2, head.y);
-          ctx.arc(head.x, head.y, head.radius * 2.2, 0, TAU);
-        }
-        ctx.fill();
-
-        ctx.globalCompositeOperation = "source-over";
-        ctx.fillStyle = this.palette.textHigh;
-        ctx.beginPath();
-        for (const head of heads) {
-          ctx.moveTo(head.x + head.radius * 1.2, head.y);
-          ctx.arc(head.x, head.y, head.radius * 1.2, 0, TAU);
-        }
-        ctx.fill();
-      }
-    } finally {
-      ctx.restore();
-    }
+    gl.bindVertexArray(batch.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, batch.instanceBuffer);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, batch.data.subarray(0, count * SPRITE_INSTANCE_STRIDE));
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
+    this.trackDrawCall();
   }
 
-  drawParticles(particles, combo = 0) {
-    const { ctx } = this;
-    const comboActive = combo >= 3;
-    const batches = {
-      streak: [],
-      ring: [],
-      diamond: [],
-      glow: [],
-    };
+  _drawParticles(state) {
+    const source = this.resolveParticleSource(state);
+    if (!source || !source.buffer || source.count <= 0) {
+      return;
+    }
+
+    const { gl } = this;
+    const batch = this._particleBatch;
+    const count = Math.min(batch.maxInstances, source.count);
+    batch.data.set(source.buffer.subarray(0, count * PARTICLE_INSTANCE_STRIDE), 0);
+
+    this.useProgram(this._particleProgram);
+    this.setAdditiveBlend();
+    gl.uniformMatrix3fv(this._particleProgram.uniforms.uProjection, false, this._projectionMatrix);
+    gl.uniform1f(this._particleProgram.uniforms.uMaxPointSize, Number(this._pointSizeRange?.[1] ?? 64));
+    gl.bindVertexArray(batch.vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, batch.instanceBuffer);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, batch.data.subarray(0, count * PARTICLE_INSTANCE_STRIDE));
+    gl.drawArraysInstanced(gl.POINTS, 0, 1, count);
+    this.trackDrawCall();
+  }
+
+  resolveParticleSource(state) {
+    if (this.particles && typeof this.particles.getInstanceData === "function") {
+      try {
+        const instanceData = this.particles.getInstanceData();
+        if (instanceData?.buffer && isFiniteNumber(instanceData.count)) {
+          return {
+            buffer: instanceData.buffer,
+            count: instanceData.count,
+          };
+        }
+      } catch (error) {
+        this.logError("particles.getInstanceData", error);
+      }
+    }
+
+    if (Array.isArray(this.particles?.particles)) {
+      return this.packParticleFallback(this.particles.particles);
+    }
+
+    return this.packParticleFallback(state?.particles ?? []);
+  }
+
+  packParticleFallback(particles) {
+    let count = 0;
+    if (!Array.isArray(particles)) {
+      return {
+        buffer: this._particleFallbackBuffer,
+        count: 0,
+      };
+    }
 
     for (const particle of particles) {
-      try {
-        if (!particle || particle.active === false) {
-          continue;
-        }
-
-        const maxLife = Math.max(0.0001, particle.maxLife ?? particle.life ?? 1);
-        const lifeRatio = clamp((particle.life ?? maxLife) / maxLife, 0, 1);
-        const alpha = clamp((particle.alpha ?? 1) * lifeRatio, 0, 1);
-        if (alpha <= 0) {
-          continue;
-        }
-
-        const size = (particle.size ?? 2.5) * (0.45 + (1 - lifeRatio) * 0.9);
-        let fillColor = particle.color ?? this.palette.primaryCyan;
-        let glowColor = particle.glowColor ?? particle.color ?? this.palette.primaryCyan;
-
-        if (comboActive && particle.comboAccent !== false) {
-          const comboPhase =
-            0.5 +
-            Math.sin(this.time * 18 + (particle.x ?? 0) * 0.05 + (particle.y ?? 0) * 0.05) * 0.5;
-          const blend = 0.18 + comboPhase * 0.34;
-          fillColor = mixColors(fillColor, this.palette.comboMagenta, blend);
-          glowColor = mixColors(glowColor, this.palette.comboMagenta, Math.min(0.85, blend + 0.12));
-        }
-
-        const shape =
-          particle.shape === "streak" || particle.shape === "ring" || particle.shape === "diamond"
-            ? particle.shape
-            : "glow";
-
-        batches[shape].push({
-          x: particle.x ?? 0,
-          y: particle.y ?? 0,
-          alpha,
-          size,
-          fillColor,
-          glowColor,
-          rotation: normalizeRotation(particle.rotation),
-          lineWidth: particle.lineWidth ?? 1.2,
-          length: particle.length ?? Math.max(4, size * 2.8),
-          angle: normalizeRotation(particle.rotation) + Math.atan2(particle.vy ?? 0, particle.vx ?? 0),
-        });
-      } catch (error) {
-        this.logDrawError("particle batch item", error);
+      if (!particle || particle.active === false || count >= INSTANCE_LIMITS.particles) {
+        continue;
       }
+
+      const offset = count * PARTICLE_INSTANCE_STRIDE;
+      const color = parseColorToArray(particle.color ?? this.palette.textHigh, this.paletteFloat.textHigh);
+      const alpha = clamp((particle.alpha ?? 1) * color[3], 0, 1);
+
+      this._particleFallbackBuffer[offset] = particle.x ?? 0;
+      this._particleFallbackBuffer[offset + 1] = particle.y ?? 0;
+      this._particleFallbackBuffer[offset + 2] = particle.vx ?? 0;
+      this._particleFallbackBuffer[offset + 3] = particle.vy ?? 0;
+      this._particleFallbackBuffer[offset + 4] = clamp(particle.size ?? 2.5, 0.2, 128);
+      this._particleFallbackBuffer[offset + 5] = color[0];
+      this._particleFallbackBuffer[offset + 6] = color[1];
+      this._particleFallbackBuffer[offset + 7] = color[2];
+      this._particleFallbackBuffer[offset + 8] = alpha;
+      this._particleFallbackBuffer[offset + 9] = particle.life ?? particle.maxLife ?? 0.1;
+      this._particleFallbackBuffer[offset + 10] = particle.maxLife ?? particle.life ?? 0.1;
+      this._particleFallbackBuffer[offset + 11] = particle.shape ?? PARTICLE_SHAPE_GLOW;
+      count += 1;
     }
 
-    ctx.save();
-    try {
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
-
-      for (const shape of ["streak", "ring", "diamond", "glow"]) {
-        for (const particle of batches[shape]) {
-          ctx.globalAlpha = particle.alpha;
-
-          if (shape === "streak") {
-            ctx.strokeStyle = particle.fillColor;
-            ctx.lineWidth = particle.lineWidth;
-            ctx.beginPath();
-            ctx.moveTo(
-              particle.x - Math.cos(particle.angle) * particle.length,
-              particle.y - Math.sin(particle.angle) * particle.length
-            );
-            ctx.lineTo(particle.x, particle.y);
-            ctx.stroke();
-          } else if (shape === "ring") {
-            ctx.strokeStyle = particle.fillColor;
-            ctx.lineWidth = particle.lineWidth;
-            ctx.beginPath();
-            ctx.arc(particle.x, particle.y, particle.size * 1.5, 0, TAU);
-            ctx.stroke();
-          } else if (shape === "diamond") {
-            ctx.fillStyle = particle.fillColor;
-            traceDiamondPath(ctx, particle.x, particle.y, particle.size, particle.rotation);
-            ctx.fill();
-          } else {
-            ctx.fillStyle = particle.fillColor;
-            ctx.beginPath();
-            ctx.arc(particle.x, particle.y, particle.size, 0, TAU);
-            ctx.fill();
-          }
-        }
-      }
-
-      ctx.globalCompositeOperation = "lighter";
-      for (const shape of ["streak", "ring", "diamond", "glow"]) {
-        for (const particle of batches[shape]) {
-          ctx.globalAlpha = particle.alpha * 0.2;
-
-          if (shape === "streak") {
-            ctx.strokeStyle = particle.glowColor;
-            ctx.lineWidth = particle.lineWidth * 1.6;
-            ctx.beginPath();
-            ctx.moveTo(
-              particle.x - Math.cos(particle.angle) * particle.length * 2,
-              particle.y - Math.sin(particle.angle) * particle.length * 2
-            );
-            ctx.lineTo(particle.x, particle.y);
-            ctx.stroke();
-          } else if (shape === "ring") {
-            ctx.strokeStyle = particle.glowColor;
-            ctx.lineWidth = Math.max(1, particle.lineWidth * 1.6);
-            ctx.beginPath();
-            ctx.arc(particle.x, particle.y, particle.size * 3, 0, TAU);
-            ctx.stroke();
-          } else if (shape === "diamond") {
-            ctx.fillStyle = particle.glowColor;
-            traceDiamondPath(ctx, particle.x, particle.y, particle.size * 2, particle.rotation);
-            ctx.fill();
-          } else {
-            ctx.fillStyle = particle.glowColor;
-            ctx.beginPath();
-            ctx.arc(particle.x, particle.y, particle.size * 2, 0, TAU);
-            ctx.fill();
-          }
-        }
-      }
-    } finally {
-      ctx.restore();
-    }
+    return {
+      buffer: this._particleFallbackBuffer,
+      count,
+    };
   }
 
-  drawThreatIndicators(asteroids, screenWidth = this.width, screenHeight = this.height) {
-    if (!Array.isArray(asteroids) || asteroids.length === 0) {
+  useProgram(programBundle) {
+    this.gl.useProgram(programBundle.program);
+  }
+
+  setViewport(width, height) {
+    if (width === this._currentViewportWidth && height === this._currentViewportHeight) {
       return;
     }
 
-    const { ctx } = this;
-    const width = isFiniteNumber(screenWidth) && screenWidth > 0 ? screenWidth : this.width;
-    const height = isFiniteNumber(screenHeight) && screenHeight > 0 ? screenHeight : this.height;
-    const edgePadding = 14;
-    const indicatorSize = 8;
-    const threatRange = 200;
-
-    ctx.save();
-    try {
-      ctx.fillStyle = withAlpha(this.palette.dangerRed, 0.72);
-      ctx.shadowColor = withAlpha(this.palette.dangerRed, 0.45);
-      ctx.shadowBlur = 12;
-
-      for (const asteroid of asteroids) {
-        let saved = false;
-        try {
-          if (!asteroid || asteroid.active === false) {
-            continue;
-          }
-
-          const x = asteroid.x;
-          const y = asteroid.y;
-          if (!isFiniteNumber(x) || !isFiniteNumber(y)) {
-            continue;
-          }
-
-          const offLeft = x < 0;
-          const offRight = x > width;
-          const offTop = y < 0;
-          const offBottom = y > height;
-          if (!(offLeft || offRight || offTop || offBottom)) {
-            continue;
-          }
-
-          const candidateEdges = [];
-          if (offLeft) {
-            candidateEdges.push({ edge: "left", distance: -x });
-          }
-          if (offRight) {
-            candidateEdges.push({ edge: "right", distance: x - width });
-          }
-          if (offTop) {
-            candidateEdges.push({ edge: "top", distance: -y });
-          }
-          if (offBottom) {
-            candidateEdges.push({ edge: "bottom", distance: y - height });
-          }
-
-          candidateEdges.sort((a, b) => a.distance - b.distance);
-          const nearest = candidateEdges[0];
-          if (!nearest || nearest.distance > threatRange) {
-            continue;
-          }
-
-          let indicatorX = clamp(x, edgePadding + indicatorSize, width - edgePadding - indicatorSize);
-          let indicatorY = clamp(y, edgePadding + indicatorSize, height - edgePadding - indicatorSize);
-
-          if (nearest.edge === "left") {
-            indicatorX = edgePadding;
-          } else if (nearest.edge === "right") {
-            indicatorX = width - edgePadding;
-          } else if (nearest.edge === "top") {
-            indicatorY = edgePadding;
-          } else if (nearest.edge === "bottom") {
-            indicatorY = height - edgePadding;
-          }
-
-          const angle = Math.atan2(y - indicatorY, x - indicatorX);
-          ctx.save();
-          saved = true;
-          ctx.translate(indicatorX, indicatorY);
-          ctx.rotate(angle);
-          ctx.beginPath();
-          ctx.moveTo(indicatorSize, 0);
-          ctx.lineTo(-indicatorSize * 0.7, indicatorSize * 0.55);
-          ctx.lineTo(-indicatorSize * 0.7, -indicatorSize * 0.55);
-          ctx.closePath();
-          ctx.fill();
-        } catch (error) {
-          this.logDrawError("threat indicator", error);
-        } finally {
-          if (saved) {
-            ctx.restore();
-          }
-        }
-      }
-    } finally {
-      ctx.restore();
-    }
+    this.gl.viewport(0, 0, width, height);
+    this._currentViewportWidth = width;
+    this._currentViewportHeight = height;
   }
 
-  drawBanner(text) {
-    const { ctx } = this;
-    ctx.save();
-    try {
-      ctx.translate(this.width * 0.5, this.height * 0.18);
-      ctx.fillStyle = withAlpha(this.palette.bgPanel, 0.86);
-      ctx.strokeStyle = withAlpha(this.palette.primaryCyan, 0.5);
-      ctx.lineWidth = 2;
-      ctx.shadowColor = this.palette.primaryCyan;
-      ctx.shadowBlur = 18;
-      const width = 260;
-      const height = 56;
-      ctx.beginPath();
-      ctx.roundRect(-width / 2, -height / 2, width, height, 16);
-      ctx.fill();
-      ctx.stroke();
-      ctx.shadowBlur = 0;
-      ctx.fillStyle = this.palette.textHigh;
-      ctx.font = '700 24px "Avenir Next Condensed", "Trebuchet MS", sans-serif';
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(text, 0, 1);
-    } finally {
-      ctx.restore();
+  setAdditiveBlend() {
+    if (this._currentBlendMode === "additive") {
+      return;
     }
+
+    this.gl.enable(this.gl.BLEND);
+    this.gl.blendFunc(this.gl.SRC_ALPHA, this.gl.ONE);
+    this._currentBlendMode = "additive";
+  }
+
+  setAlphaBlend() {
+    if (this._currentBlendMode === "alpha") {
+      return;
+    }
+
+    this.gl.enable(this.gl.BLEND);
+    this.gl.blendFunc(this.gl.SRC_ALPHA, this.gl.ONE_MINUS_SRC_ALPHA);
+    this._currentBlendMode = "alpha";
+  }
+
+  trackDrawCall() {
+    this._drawCalls += 1;
   }
 }
 
+export { Renderer };
 export default Renderer;
