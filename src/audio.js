@@ -2,6 +2,10 @@ function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
 }
 
+function toPositive(value, fallback) {
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
 export class AudioManager {
   constructor(options = {}) {
     this.masterVolume = clamp(options.volume ?? 0.45, 0, 1);
@@ -88,6 +92,10 @@ export class AudioManager {
     return muted;
   }
 
+  logAudioError(label, error) {
+    console.error(`[AudioManager] ${label} failed:`, error);
+  }
+
   play(eventName, options = {}) {
     const normalized = String(eventName ?? "").toLowerCase();
     switch (normalized) {
@@ -114,17 +122,24 @@ export class AudioManager {
         return this.playPause(options);
       case "shiphit":
         return this.playShipHit(options);
+      case "shipdeath":
+        return this.playShipDeath(options);
       default:
         return null;
     }
   }
 
   update(gameState = {}) {
-    const ship = gameState.ship;
-    const thrusting = Boolean(ship?.thrusting || ship?.isThrusting || ship?.accelerating || ship?.engineOn);
-    const speed = Math.hypot(ship?.vx ?? 0, ship?.vy ?? 0);
-    const intensity = clamp((ship?.thrust ?? ship?.thrustPower ?? 1) * 0.75 + speed / 600, 0.15, 1);
-    this.setThrusting(thrusting, intensity);
+    try {
+      const ship = gameState.ship;
+      const thrusting = Boolean(ship?.thrusting || ship?.isThrusting || ship?.accelerating || ship?.engineOn);
+      const speed = Math.hypot(ship?.vx ?? 0, ship?.vy ?? 0);
+      const intensity = clamp((ship?.thrust ?? ship?.thrustPower ?? 1) * 0.75 + speed / 600, 0.15, 1);
+      this.setThrusting(thrusting, intensity);
+    } catch (error) {
+      this.logAudioError("update", error);
+      this.stopThrust();
+    }
   }
 
   setThrusting(active, intensity = 0.7) {
@@ -216,22 +231,28 @@ export class AudioManager {
     noise.buffer = this.getNoiseBuffer();
 
     const noiseFilter = context.createBiquadFilter();
-    noiseFilter.type = "lowpass";
-    noiseFilter.frequency.setValueAtTime(520, now);
+    noiseFilter.type = options.noiseFilterType ?? "lowpass";
+    noiseFilter.frequency.setValueAtTime(toPositive(options.noiseStartFrequency, 520), now);
+    if (Number.isFinite(options.noiseEndFrequency) && options.noiseEndFrequency > 0) {
+      noiseFilter.frequency.exponentialRampToValueAtTime(options.noiseEndFrequency, now + toPositive(options.noiseDuration, 0.42));
+    }
 
     const noiseGain = context.createGain();
+    const noiseAttack = toPositive(options.noiseAttack, 0.01);
+    const noiseDuration = toPositive(options.noiseDuration, 0.42);
     noiseGain.gain.setValueAtTime(0.0001, now);
-    noiseGain.gain.exponentialRampToValueAtTime(options.volume ?? 0.22, now + 0.01);
-    noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.42);
+    noiseGain.gain.exponentialRampToValueAtTime((options.volume ?? 0.22) + 0.0001, now + noiseAttack);
+    noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + noiseDuration);
 
     const rumble = context.createOscillator();
     const rumbleGain = context.createGain();
-    rumble.type = "sine";
-    rumble.frequency.setValueAtTime(90, now);
-    rumble.frequency.exponentialRampToValueAtTime(32, now + 0.5);
+    const rumbleDuration = toPositive(options.rumbleDuration, 0.5);
+    rumble.type = options.rumbleType ?? "sine";
+    rumble.frequency.setValueAtTime(toPositive(options.rumbleStart, 90), now);
+    rumble.frequency.exponentialRampToValueAtTime(toPositive(options.rumbleEnd, 32), now + rumbleDuration);
     rumbleGain.gain.setValueAtTime(0.0001, now);
-    rumbleGain.gain.exponentialRampToValueAtTime(0.16, now + 0.02);
-    rumbleGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.52);
+    rumbleGain.gain.exponentialRampToValueAtTime((options.rumbleVolume ?? 0.16) + 0.0001, now + toPositive(options.rumbleAttack, 0.02));
+    rumbleGain.gain.exponentialRampToValueAtTime(0.0001, now + rumbleDuration + 0.02);
 
     noise.connect(noiseFilter);
     noiseFilter.connect(noiseGain);
@@ -241,10 +262,10 @@ export class AudioManager {
     rumbleGain.connect(this.masterGain);
 
     noise.start(now);
-    noise.stop(now + 0.45);
+    noise.stop(now + toPositive(options.noiseStop, noiseDuration + 0.03));
     rumble.start(now);
-    rumble.stop(now + 0.55);
-    return noise;
+    rumble.stop(now + rumbleDuration + 0.05);
+    return { noise, rumble };
   }
 
   playDing(options = {}) {
@@ -294,6 +315,63 @@ export class AudioManager {
     oscillator.start(now);
     oscillator.stop(now + 0.26);
     return oscillator;
+  }
+
+  playShipDeath(options = {}) {
+    const context = this.context;
+    if (!context || this.muted) {
+      return null;
+    }
+
+    const now = context.currentTime;
+    const explosion = this.playExplosion({
+      volume: options.explosionVolume ?? 0.3,
+      noiseDuration: 0.72,
+      noiseStop: 0.78,
+      noiseStartFrequency: 360,
+      noiseEndFrequency: 120,
+      rumbleType: "triangle",
+      rumbleStart: 74,
+      rumbleEnd: 24,
+      rumbleDuration: 0.88,
+      rumbleVolume: 0.22,
+    });
+
+    const tone = context.createOscillator();
+    const toneFilter = context.createBiquadFilter();
+    const toneGain = context.createGain();
+    tone.type = "sawtooth";
+    tone.frequency.setValueAtTime(400, now);
+    tone.frequency.exponentialRampToValueAtTime(60, now + 0.8);
+    toneFilter.type = "lowpass";
+    toneFilter.frequency.setValueAtTime(900, now);
+    toneFilter.frequency.exponentialRampToValueAtTime(160, now + 0.8);
+    toneGain.gain.setValueAtTime(0.0001, now);
+    toneGain.gain.exponentialRampToValueAtTime((options.toneVolume ?? 0.14) + 0.0001, now + 0.03);
+    toneGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.8);
+    tone.connect(toneFilter);
+    toneFilter.connect(toneGain);
+    toneGain.connect(this.masterGain);
+    tone.start(now);
+    tone.stop(now + 0.84);
+
+    const noiseBurst = context.createBufferSource();
+    noiseBurst.buffer = this.getNoiseBuffer();
+    const burstFilter = context.createBiquadFilter();
+    const burstGain = context.createGain();
+    burstFilter.type = "bandpass";
+    burstFilter.frequency.setValueAtTime(420, now);
+    burstFilter.Q.value = 0.8;
+    burstGain.gain.setValueAtTime(0.0001, now);
+    burstGain.gain.exponentialRampToValueAtTime((options.burstVolume ?? 0.18) + 0.0001, now + 0.012);
+    burstGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+    noiseBurst.connect(burstFilter);
+    burstFilter.connect(burstGain);
+    burstGain.connect(this.masterGain);
+    noiseBurst.start(now);
+    noiseBurst.stop(now + 0.24);
+
+    return { explosion, tone, noiseBurst };
   }
 
   playPause(options = {}) {
