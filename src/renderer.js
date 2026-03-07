@@ -20,6 +20,21 @@ const DEFAULT_PALETTE = {
   explosionSoft: "#FFD700",
 };
 
+const GRID_SPACING = 50;
+const GRID_PULL_RADIUS = 100;
+const GRID_MAX_DISPLACEMENT = 20;
+const GRID_RIPPLE_AMPLITUDE = 30;
+const GRID_RIPPLE_FREQUENCY = 0.05;
+const GRID_RIPPLE_DURATION = 0.5;
+const ENTITY_GLOW_BLUR = 15;
+const SHIP_NEON = "#00FFFF";
+const BULLET_NEON = "#00FFFF";
+const ASTEROID_NEON = Object.freeze({
+  large: "#FF00FF",
+  medium: "#FF8C00",
+  small: "#00FF00",
+});
+
 function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
 }
@@ -141,6 +156,41 @@ function drawDiamond(ctx, size) {
   ctx.closePath();
 }
 
+function easeOutExpo(value) {
+  const t = clamp(value, 0, 1);
+  if (t >= 1) {
+    return 1;
+  }
+
+  return 1 - Math.pow(2, -10 * t);
+}
+
+function getAsteroidNeonColor(size) {
+  return ASTEROID_NEON[size] ?? ASTEROID_NEON.large;
+}
+
+function getTrailPoint(point, fallbackX = 0, fallbackY = 0) {
+  return {
+    x: point?.x ?? fallbackX,
+    y: point?.y ?? fallbackY,
+  };
+}
+
+function createBufferCanvas(width, height) {
+  if (typeof OffscreenCanvas !== "undefined") {
+    return new OffscreenCanvas(width, height);
+  }
+
+  if (typeof document !== "undefined" && typeof document.createElement === "function") {
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    return canvas;
+  }
+
+  return null;
+}
+
 export class Renderer {
   constructor(canvas, options = {}) {
     if (!canvas) {
@@ -169,6 +219,20 @@ export class Renderer {
     this._vignetteGradient = null;
     this._gradientWidth = 0;
     this._gradientHeight = 0;
+    this._gridRipples = [];
+    this._trackedAsteroids = new Map();
+    this._shieldPulseTimer = 0;
+    this._shieldPulseDuration = 0.2;
+    this._chromaticAberrationTimer = 0;
+    this._chromaticAberrationDuration = 0.15;
+    this._postProcessWidth = 0;
+    this._postProcessHeight = 0;
+    this._aberrationSourceCanvas = null;
+    this._aberrationSourceCtx = null;
+    this._aberrationRedCanvas = null;
+    this._aberrationRedCtx = null;
+    this._aberrationBlueCanvas = null;
+    this._aberrationBlueCtx = null;
     if (this.ctx) {
       this.ctx.imageSmoothingEnabled = true;
     }
@@ -184,6 +248,14 @@ export class Renderer {
     this._vignetteGradient = null;
     this._gradientWidth = 0;
     this._gradientHeight = 0;
+    this._postProcessWidth = 0;
+    this._postProcessHeight = 0;
+    this._aberrationSourceCanvas = null;
+    this._aberrationSourceCtx = null;
+    this._aberrationRedCanvas = null;
+    this._aberrationRedCtx = null;
+    this._aberrationBlueCanvas = null;
+    this._aberrationBlueCtx = null;
   }
 
   getContext() {
@@ -258,6 +330,7 @@ export class Renderer {
 
     this._damageFlashDuration = nextDuration;
     this._damageFlashTimer = Math.max(this._damageFlashTimer, nextDuration);
+    this.triggerChromaticAberration();
   }
 
   updateDamageFlash(dt, ship) {
@@ -266,8 +339,126 @@ export class Renderer {
     const shipDamageFlashTimer = Math.max(0, ship?.damageFlashTimer ?? 0);
     if (shipDamageFlashTimer > 0 && shipDamageFlashTimer > this._lastShipDamageFlashTimer + 0.0001) {
       this.flashDamage();
+      this.triggerShieldPulse();
     }
     this._lastShipDamageFlashTimer = shipDamageFlashTimer;
+  }
+
+  triggerShieldPulse(duration = this._shieldPulseDuration) {
+    const nextDuration = isFiniteNumber(duration) ? Math.max(0, duration) : this._shieldPulseDuration;
+    if (nextDuration <= 0) {
+      return;
+    }
+
+    this._shieldPulseDuration = nextDuration;
+    this._shieldPulseTimer = Math.max(this._shieldPulseTimer, nextDuration);
+  }
+
+  triggerChromaticAberration(duration = this._chromaticAberrationDuration) {
+    const nextDuration = isFiniteNumber(duration) ? Math.max(0, duration) : this._chromaticAberrationDuration;
+    if (nextDuration <= 0) {
+      return;
+    }
+
+    this._chromaticAberrationDuration = nextDuration;
+    this._chromaticAberrationTimer = Math.max(this._chromaticAberrationTimer, nextDuration);
+  }
+
+  addGridRipple(x = 0, y = 0, amplitude = GRID_RIPPLE_AMPLITUDE) {
+    if (!isFiniteNumber(x) || !isFiniteNumber(y)) {
+      return;
+    }
+
+    this._gridRipples.push({
+      x,
+      y,
+      amplitude: Math.max(0, amplitude || GRID_RIPPLE_AMPLITUDE),
+      age: 0,
+      duration: GRID_RIPPLE_DURATION,
+      frequency: GRID_RIPPLE_FREQUENCY,
+    });
+
+    if (this._gridRipples.length > 18) {
+      this._gridRipples.splice(0, this._gridRipples.length - 18);
+    }
+  }
+
+  updateTransientEffects(dt, state) {
+    this.updateDamageFlash(dt, state?.ship);
+    this.updateGridRipples(dt);
+    this.updateChromaticAberration(dt);
+    this._shieldPulseTimer = Math.max(0, this._shieldPulseTimer - dt);
+    this.trackAsteroidRipples(state?.asteroids);
+  }
+
+  updateGridRipples(dt) {
+    if (!Array.isArray(this._gridRipples) || this._gridRipples.length === 0) {
+      return;
+    }
+
+    this._gridRipples = this._gridRipples.filter((ripple) => {
+      if (!ripple) {
+        return false;
+      }
+
+      ripple.age = (ripple.age ?? 0) + dt;
+      return ripple.age < (ripple.duration ?? GRID_RIPPLE_DURATION);
+    });
+  }
+
+  updateChromaticAberration(dt) {
+    this._chromaticAberrationTimer = Math.max(0, this._chromaticAberrationTimer - dt);
+  }
+
+  trackAsteroidRipples(asteroids) {
+    const activeAsteroids = new Map();
+
+    if (Array.isArray(asteroids)) {
+      for (const asteroid of asteroids) {
+        if (!asteroid || asteroid.active === false) {
+          continue;
+        }
+
+        activeAsteroids.set(asteroid, {
+          x: asteroid.x ?? 0,
+          y: asteroid.y ?? 0,
+          size: asteroid.size ?? "large",
+        });
+      }
+    }
+
+    for (const [asteroid, snapshot] of this._trackedAsteroids.entries()) {
+      if (activeAsteroids.has(asteroid)) {
+        continue;
+      }
+
+      if (snapshot?.size === "large") {
+        this.addGridRipple(snapshot.x ?? 0, snapshot.y ?? 0, GRID_RIPPLE_AMPLITUDE);
+      }
+    }
+
+    this._trackedAsteroids = activeAsteroids;
+  }
+
+  ensurePostProcessBuffers() {
+    if (
+      this._aberrationSourceCtx &&
+      this._aberrationRedCtx &&
+      this._aberrationBlueCtx &&
+      this._postProcessWidth === this.width &&
+      this._postProcessHeight === this.height
+    ) {
+      return;
+    }
+
+    this._postProcessWidth = this.width;
+    this._postProcessHeight = this.height;
+    this._aberrationSourceCanvas = createBufferCanvas(this.width, this.height);
+    this._aberrationRedCanvas = createBufferCanvas(this.width, this.height);
+    this._aberrationBlueCanvas = createBufferCanvas(this.width, this.height);
+    this._aberrationSourceCtx = this._aberrationSourceCanvas?.getContext?.("2d") ?? null;
+    this._aberrationRedCtx = this._aberrationRedCanvas?.getContext?.("2d") ?? null;
+    this._aberrationBlueCtx = this._aberrationBlueCanvas?.getContext?.("2d") ?? null;
   }
 
   createStarLayers(starDensity = 1) {
@@ -323,7 +514,7 @@ export class Renderer {
     this.time += frameDt;
     this.updateShake(frameDt);
     const state = this.normalizeState(gameState);
-    this.updateDamageFlash(frameDt, state.ship);
+    this.updateTransientEffects(frameDt, state);
 
     const { ctx } = this;
     if (!ctx) {
@@ -354,6 +545,8 @@ export class Renderer {
     }
     this.safeDraw("hull integrity", () => this.drawHullIntegrity(state));
     this.safeDraw("damage flash", () => this.drawDamageFlash());
+    this.safeDraw("chromatic aberration", () => this.applyChromaticAberration());
+    this.safeDraw("scanlines", () => this.drawScanlines());
   }
 
   normalizeState(gameState) {
@@ -430,6 +623,7 @@ export class Renderer {
 
     this.drawNebula(offsetX, offsetY);
     this.drawStarLayers(offsetX, offsetY);
+    this.drawReactiveGrid(gameState);
 
     ctx.fillStyle = this._vignetteGradient;
     ctx.fillRect(-overscan, -overscan, this.width + overscan * 2, this.height + overscan * 2);
@@ -531,6 +725,166 @@ export class Renderer {
     } finally {
       ctx.restore();
     }
+  }
+
+  drawReactiveGrid(gameState = {}) {
+    const { ctx } = this;
+    const columns = Math.ceil(this.width / GRID_SPACING) + 2;
+    const rows = Math.ceil(this.height / GRID_SPACING) + 2;
+    const points = Array.from({ length: rows }, () => []);
+    const entities = [];
+
+    if (gameState?.ship?.active !== false && isFiniteNumber(gameState?.ship?.x) && isFiniteNumber(gameState?.ship?.y)) {
+      entities.push(gameState.ship);
+    }
+
+    if (Array.isArray(gameState?.asteroids)) {
+      for (const asteroid of gameState.asteroids) {
+        if (!asteroid || asteroid.active === false) {
+          continue;
+        }
+
+        if (!isFiniteNumber(asteroid.x) || !isFiniteNumber(asteroid.y)) {
+          continue;
+        }
+
+        entities.push(asteroid);
+      }
+    }
+
+    ctx.save();
+    try {
+      ctx.strokeStyle = withAlpha("#003333", 0.92);
+      ctx.fillStyle = withAlpha("#003333", 0.8);
+      ctx.lineWidth = 1;
+      ctx.shadowColor = withAlpha("#003333", 0.75);
+      ctx.shadowBlur = 6;
+
+      for (let row = 0; row < rows; row += 1) {
+        const baseY = row * GRID_SPACING - GRID_SPACING;
+
+        for (let column = 0; column < columns; column += 1) {
+          const baseX = column * GRID_SPACING - GRID_SPACING;
+          const offset = this.getGridPointOffset(baseX, baseY, entities);
+          points[row][column] = {
+            x: baseX + offset.x,
+            y: baseY + offset.y,
+          };
+        }
+      }
+
+      for (let row = 0; row < rows; row += 1) {
+        ctx.beginPath();
+
+        for (let column = 0; column < columns; column += 1) {
+          const point = points[row]?.[column];
+          if (!point) {
+            continue;
+          }
+
+          if (column === 0) {
+            ctx.moveTo(point.x, point.y);
+          } else {
+            ctx.lineTo(point.x, point.y);
+          }
+        }
+
+        ctx.stroke();
+      }
+
+      for (let column = 0; column < columns; column += 1) {
+        ctx.beginPath();
+
+        for (let row = 0; row < rows; row += 1) {
+          const point = points[row]?.[column];
+          if (!point) {
+            continue;
+          }
+
+          if (row === 0) {
+            ctx.moveTo(point.x, point.y);
+          } else {
+            ctx.lineTo(point.x, point.y);
+          }
+        }
+
+        ctx.stroke();
+      }
+
+      ctx.shadowBlur = 0;
+      for (const row of points) {
+        if (!Array.isArray(row)) {
+          continue;
+        }
+
+        for (const point of row) {
+          if (!point) {
+            continue;
+          }
+
+          ctx.fillRect(point.x - 0.6, point.y - 0.6, 1.2, 1.2);
+        }
+      }
+    } finally {
+      ctx.restore();
+    }
+  }
+
+  getGridPointOffset(baseX, baseY, entities = []) {
+    let offsetX = 0;
+    let offsetY = 0;
+
+    for (const entity of entities) {
+      const entityX = entity?.x;
+      const entityY = entity?.y;
+      if (!isFiniteNumber(entityX) || !isFiniteNumber(entityY)) {
+        continue;
+      }
+
+      const dx = entityX - baseX;
+      const dy = entityY - baseY;
+      const distance = Math.hypot(dx, dy);
+      if (!distance || distance > GRID_PULL_RADIUS) {
+        continue;
+      }
+
+      const pull = (1 - distance / GRID_PULL_RADIUS) * GRID_MAX_DISPLACEMENT;
+      offsetX += (dx / distance) * pull;
+      offsetY += (dy / distance) * pull;
+    }
+
+    if (Array.isArray(this._gridRipples)) {
+      for (const ripple of this._gridRipples) {
+        const rippleX = ripple?.x;
+        const rippleY = ripple?.y;
+        if (!isFiniteNumber(rippleX) || !isFiniteNumber(rippleY)) {
+          continue;
+        }
+
+        const dx = baseX - rippleX;
+        const dy = baseY - rippleY;
+        const distance = Math.hypot(dx, dy) || 1;
+        const decay = 1 - clamp((ripple.age ?? 0) / (ripple.duration ?? GRID_RIPPLE_DURATION), 0, 1);
+        const wave = Math.sin(distance * (ripple.frequency ?? GRID_RIPPLE_FREQUENCY) - (ripple.age ?? 0) * 16);
+        const displacement = (ripple.amplitude ?? GRID_RIPPLE_AMPLITUDE) * wave * decay;
+
+        offsetX += (dx / distance) * displacement;
+        offsetY += (dy / distance) * displacement;
+      }
+    }
+
+    const maxOffset = GRID_MAX_DISPLACEMENT + GRID_RIPPLE_AMPLITUDE;
+    const distance = Math.hypot(offsetX, offsetY);
+    if (distance > maxOffset && distance > 0) {
+      const scale = maxOffset / distance;
+      offsetX *= scale;
+      offsetY *= scale;
+    }
+
+    return {
+      x: offsetX,
+      y: offsetY,
+    };
   }
 
   drawLowHealthVignette(gameState) {
