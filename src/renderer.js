@@ -23,7 +23,7 @@ const DEFAULT_PALETTE = {
 const GRID_SPACING = 50;
 const GRID_PULL_RADIUS = 100;
 const GRID_MAX_DISPLACEMENT = 20;
-const GRID_RIPPLE_AMPLITUDE = 30;
+const GRID_RIPPLE_AMPLITUDE = 50;
 const GRID_RIPPLE_FREQUENCY = 0.05;
 const GRID_RIPPLE_DURATION = 0.5;
 const ENTITY_GLOW_BLUR = 15;
@@ -385,7 +385,7 @@ export class Renderer {
     if (!ctx) return;
     try {
       ctx.save();
-      ctx.fillStyle = "rgba(0,0,0,0.05)";
+      ctx.fillStyle = "rgba(0,0,0,0.08)";
       const h = ctx.canvas.height;
       const w = ctx.canvas.width;
       for (let y = 0; y < h; y += 3) {
@@ -728,7 +728,7 @@ export class Renderer {
 
     ctx.save();
     try {
-      ctx.globalCompositeOperation = "screen";
+      ctx.globalCompositeOperation = "lighter";
 
       for (const nebula of nebulae) {
         const gradient = ctx.createRadialGradient(nebula.x, nebula.y, 0, nebula.x, nebula.y, nebula.radius);
@@ -1323,29 +1323,51 @@ export class Renderer {
           continue;
         }
 
+        // Track trail history (6 positions)
+        if (!bullet._trail) bullet._trail = [];
+        bullet._trail.push({ x: bullet.x, y: bullet.y });
+        if (bullet._trail.length > 6) bullet._trail.shift();
+
         const radius = bullet.radius ?? 2.8;
-        const speed = magnitude(bullet.vx, bullet.vy);
-        const trail = clamp(speed / 950, 0.2, 0.8) * 10;
-        const angle = Math.atan2(bullet.vy ?? 0, bullet.vx ?? 0);
 
         ctx.save();
         saved = true;
-        ctx.translate(bullet.x ?? 0, bullet.y ?? 0);
-        ctx.rotate(angle);
-        ctx.strokeStyle = withAlpha(this.palette.primaryCyan, 0.58);
-        ctx.lineWidth = radius;
-        ctx.lineCap = "round";
-        ctx.shadowColor = this.palette.primaryCyan;
-        ctx.shadowBlur = 16;
-        ctx.beginPath();
-        ctx.moveTo(-trail, 0);
-        ctx.lineTo(0, 0);
-        ctx.stroke();
 
+        // Draw trail segments (fading, tapering)
+        if (bullet._trail.length > 1) {
+          for (let i = 0; i < bullet._trail.length - 1; i++) {
+            const t = i / bullet._trail.length;
+            const alpha = t * 0.7;
+            const width = radius * (0.3 + t * 0.7);
+            const p0 = bullet._trail[i];
+            const p1 = bullet._trail[i + 1];
+            ctx.strokeStyle = withAlpha(this.palette.primaryCyan, alpha);
+            ctx.lineWidth = width;
+            ctx.lineCap = "round";
+            ctx.shadowColor = this.palette.primaryCyan;
+            ctx.shadowBlur = 12 * t;
+            ctx.beginPath();
+            ctx.moveTo(p0.x, p0.y);
+            ctx.lineTo(p1.x, p1.y);
+            ctx.stroke();
+          }
+        }
+
+        // Draw bullet head (bright dot with glow)
+        ctx.shadowColor = this.palette.primaryCyan;
+        ctx.shadowBlur = 20;
         ctx.fillStyle = this.palette.textHigh;
         ctx.beginPath();
-        ctx.arc(0, 0, radius, 0, TAU);
+        ctx.arc(bullet.x ?? 0, bullet.y ?? 0, radius * 1.3, 0, TAU);
         ctx.fill();
+
+        // Extra glow pass
+        ctx.globalCompositeOperation = "lighter";
+        ctx.fillStyle = withAlpha(this.palette.primaryCyan, 0.4);
+        ctx.beginPath();
+        ctx.arc(bullet.x ?? 0, bullet.y ?? 0, radius * 2.5, 0, TAU);
+        ctx.fill();
+        ctx.globalCompositeOperation = "source-over";
       } catch (error) {
         this.logDrawError("bullet", error);
       } finally {

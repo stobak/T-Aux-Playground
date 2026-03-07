@@ -146,7 +146,7 @@ export class ParticleSystem {
       case "shipHit":
         return this.spawnExplosion(payload.x, payload.y, {
           ...payload,
-          count: payload.count ?? 28,
+          count: payload.count ?? 45,
           radius: payload.radius ?? 10,
         });
       case "shipDeath":
@@ -157,8 +157,8 @@ export class ParticleSystem {
   }
 
   spawnExplosion(x = 0, y = 0, options = {}) {
-    const count = options.count ?? 24;
-    const speed = options.speed ?? 260;
+    const count = options.count ?? 50;
+    const speed = options.speed ?? 380;
     const radius = options.radius ?? 0;
     const colors = resolveEffectColors(
       options.colors,
@@ -176,21 +176,21 @@ export class ParticleSystem {
       const angle = (index / count) * TAU + randomBetween(-0.22, 0.22);
       const velocity = randomBetween(speed * 0.25, speed);
       const color = colors[index % colors.length];
-      const life = randomBetween(0.25, 0.9);
+      const life = randomBetween(0.5, 1.4);
       particles.push(
         this.addParticle({
           x: x + Math.cos(angle) * randomBetween(0, radius),
           y: y + Math.sin(angle) * randomBetween(0, radius),
           vx: Math.cos(angle) * velocity,
           vy: Math.sin(angle) * velocity,
-          size: randomBetween(1.8, 4.6),
+          size: randomBetween(2.5, 6.0),
           grow: randomBetween(-2.4, -0.8),
           life,
           maxLife: life,
           drag: 0.93,
           color,
           glowColor: color,
-          glow: randomBetween(10, 22),
+          glow: randomBetween(16, 32),
           shape: Math.random() > 0.45 ? "streak" : "glow",
           length: randomBetween(6, 16),
           lineWidth: randomBetween(1.2, 2.8),
