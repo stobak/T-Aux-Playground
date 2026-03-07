@@ -17,6 +17,9 @@ export class Bullet extends Entity {
     this.rotation = rotation;
     this.damage = 1;
     this.life = BULLET_LIFESPAN;
+    this.friendly = true;
+    this.isEnemy = false;
+    this._trail = [];
     this.vx = Math.cos(rotation) * speed + sourceVelocity.vx;
     this.vy = Math.sin(rotation) * speed + sourceVelocity.vy;
   }

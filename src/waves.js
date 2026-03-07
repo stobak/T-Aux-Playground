@@ -1,11 +1,11 @@
-import { Asteroid, ASTEROID_SIZES } from './asteroids.js';
-import { UpgradeSystem } from './upgrades.js';
+import { Asteroid, ASTEROID_SIZES, Boss, Mine } from "./asteroids.js";
+import { UpgradeSystem } from "./upgrades.js";
 
 const DEFAULT_WIDTH = 1024;
 const DEFAULT_HEIGHT = 768;
 
 function nowInSeconds() {
-  if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
+  if (typeof performance !== "undefined" && typeof performance.now === "function") {
     return performance.now() / 1000;
   }
 
@@ -18,6 +18,18 @@ function randomRange(min, max) {
 
 function hasActiveAsteroids(gameState) {
   return Array.isArray(gameState?.asteroids) && gameState.asteroids.some((asteroid) => asteroid?.active);
+}
+
+function getMineCountForWave(waveNumber) {
+  if (waveNumber < 7 || waveNumber > 9) {
+    return 0;
+  }
+
+  return Math.max(1, waveNumber - 6);
+}
+
+function shouldSpawnBoss(waveNumber) {
+  return waveNumber >= 10 && waveNumber % 5 === 0;
 }
 
 export class WaveManager {
@@ -75,6 +87,7 @@ export class WaveManager {
     this.inIntermission = false;
     this.intermissionEndsAt = 0;
     gameState.wave = waveNumber;
+    gameState.gridActive = waveNumber >= 4;
     gameState.upgradePhase = false;
     gameState.upgrades = [];
     gameState.intermissionEndsAt = 0;
@@ -85,8 +98,8 @@ export class WaveManager {
   }
 
   createWaveAsteroids(gameState, waveNumber = this.wave + 1) {
-    const count = waveNumber + 2;
-    const speedMultiplier = Math.min(2.0, 1 + ((waveNumber - 1) * 0.08));
+    const count = Math.min(16, waveNumber + 2);
+    const speedMultiplier = Math.min(2.25, 1 + ((waveNumber - 1) * 0.08));
     const asteroids = [];
 
     for (let index = 0; index < count; index += 1) {
@@ -100,7 +113,31 @@ export class WaveManager {
           vx: spawn.vx,
           vy: spawn.vy,
           speedMultiplier,
-        }
+        },
+      ));
+    }
+
+    const mineCount = getMineCountForWave(waveNumber);
+    for (let index = 0; index < mineCount; index += 1) {
+      const spawn = this.getSpawnPosition(gameState, 24);
+      asteroids.push(new Mine(
+        spawn.x,
+        spawn.y,
+        {
+          crystalValue: 1,
+        },
+      ));
+    }
+
+    if (shouldSpawnBoss(waveNumber)) {
+      const spawn = this.getSpawnPosition(gameState, 96);
+      asteroids.push(new Boss(
+        spawn.x,
+        spawn.y,
+        {
+          vx: spawn.vx * 0.35,
+          vy: spawn.vy * 0.35,
+        },
       ));
     }
 
@@ -138,7 +175,7 @@ export class WaveManager {
       x,
       y,
       vx: Math.cos(angle) * speed,
-      vy: Math.sin(angle) * speed
+      vy: Math.sin(angle) * speed,
     };
   }
 

@@ -1,11 +1,26 @@
-import { Entity } from './engine.js';
+import { Entity } from "./engine.js";
 
 const FULL_TURN = Math.PI * 2;
+const DEFAULT_MINE_RADIUS = 15;
+const DEFAULT_MINE_DAMAGE = 30;
+const DEFAULT_MINE_SCORE = 75;
+const DEFAULT_BOSS_RADIUS = 80;
+const DEFAULT_BOSS_HEALTH = 10;
+const DEFAULT_BOSS_SCORE = 1000;
+const DEFAULT_BOSS_FIRE_INTERVAL = 2;
+const DEFAULT_BOSS_BULLET_SPEED = 220;
+const DEFAULT_BOSS_BULLET_DAMAGE = 12;
+const DEFAULT_BOSS_BULLET_LIFETIME = 4;
+const ASTEROID_SCORE_VALUES = Object.freeze({
+  large: 100,
+  medium: 50,
+  small: 25,
+});
 
 export const ASTEROID_SIZES = Object.freeze({
-  LARGE: 'large',
-  MEDIUM: 'medium',
-  SMALL: 'small'
+  LARGE: "large",
+  MEDIUM: "medium",
+  SMALL: "small",
 });
 
 export const ASTEROID_CONFIG = Object.freeze({
@@ -13,23 +28,23 @@ export const ASTEROID_CONFIG = Object.freeze({
     radius: 40,
     health: 3,
     crystalValue: 3,
-    fragmentSize: 'medium',
+    fragmentSize: "medium",
     fragmentCount: 2,
     speedMin: 18,
     speedMax: 34,
     vertexMin: 10,
-    vertexMax: 14
+    vertexMax: 14,
   }),
   medium: Object.freeze({
     radius: 25,
     health: 2,
     crystalValue: 2,
-    fragmentSize: 'small',
+    fragmentSize: "small",
     fragmentCount: 2,
     speedMin: 30,
     speedMax: 52,
     vertexMin: 8,
-    vertexMax: 11
+    vertexMax: 11,
   }),
   small: Object.freeze({
     radius: 12,
@@ -40,8 +55,8 @@ export const ASTEROID_CONFIG = Object.freeze({
     speedMin: 45,
     speedMax: 75,
     vertexMin: 7,
-    vertexMax: 9
-  })
+    vertexMax: 9,
+  }),
 });
 
 function randomRange(min, max) {
@@ -58,7 +73,7 @@ function createVelocity(config) {
 
   return {
     vx: Math.cos(angle) * speed,
-    vy: Math.sin(angle) * speed
+    vy: Math.sin(angle) * speed,
   };
 }
 
@@ -82,11 +97,65 @@ function createVertices(radius, count) {
 
     vertices.push({
       x: Math.cos(angle) * distance,
-      y: Math.sin(angle) * distance
+      y: Math.sin(angle) * distance,
     });
   }
 
   return vertices;
+}
+
+function createRegularVertices(radius, count) {
+  const vertices = [];
+
+  for (let index = 0; index < count; index += 1) {
+    const angle = (index / count) * FULL_TURN;
+    vertices.push({
+      x: Math.cos(angle) * radius,
+      y: Math.sin(angle) * radius,
+    });
+  }
+
+  return vertices;
+}
+
+function createDestroyResult(entity, options = {}) {
+  return {
+    destroyed: true,
+    asteroid: entity,
+    fragments: options.fragments ?? [],
+    crystalValue: options.crystalValue ?? entity?.crystalValue ?? 0,
+    scoreValue: options.scoreValue ?? entity?.scoreValue ?? 0,
+  };
+}
+
+export class HostileBullet extends Entity {
+  constructor(x, y, rotation, speed, options = {}) {
+    super(x, y, options.radius ?? 5);
+
+    const inheritedVx = options.vx ?? 0;
+    const inheritedVy = options.vy ?? 0;
+
+    this.rotation = rotation;
+    this.damage = options.damage ?? DEFAULT_BOSS_BULLET_DAMAGE;
+    this.life = options.life ?? DEFAULT_BOSS_BULLET_LIFETIME;
+    this.wrap = options.wrap ?? false;
+    this.friendly = false;
+    this.isEnemy = true;
+    this.owner = options.owner ?? "boss";
+    this.color = options.color ?? "#FFFFFF";
+    this._trail = [];
+    this.vx = Math.cos(rotation) * speed + inheritedVx;
+    this.vy = Math.sin(rotation) * speed + inheritedVy;
+  }
+
+  update(dt) {
+    super.update(dt);
+    this.life -= dt;
+
+    if (this.life <= 0) {
+      this.active = false;
+    }
+  }
 }
 
 export class Asteroid extends Entity {
@@ -99,15 +168,17 @@ export class Asteroid extends Entity {
 
     const velocity = createVelocity(config);
 
+    this.entityType = "asteroid";
     this.size = size in ASTEROID_CONFIG ? size : ASTEROID_SIZES.LARGE;
     this.health = health;
     this.maxHealth = health;
+    this.scoreValue = options.scoreValue ?? ASTEROID_SCORE_VALUES[this.size] ?? 0;
     this.crystalValue = options.crystalValue ?? config.crystalValue;
     this.rotation = options.rotation ?? randomRange(0, FULL_TURN);
     this.rotationSpeed = options.rotationSpeed ?? createSpin(-0.35, 0.35);
     this.vertices = options.vertices ?? createVertices(
       this.radius,
-      options.vertexCount ?? randomInt(config.vertexMin, config.vertexMax)
+      options.vertexCount ?? randomInt(config.vertexMin, config.vertexMax),
     );
     this.vx = (options.vx ?? velocity.vx) * speedMultiplier;
     this.vy = (options.vy ?? velocity.vy) * speedMultiplier;
@@ -129,12 +200,10 @@ export class Asteroid extends Entity {
 
   takeDamage(amount = 1) {
     if (!this.active) {
-      return {
-        destroyed: true,
-        asteroid: this,
-        fragments: [],
-        crystalValue: 0
-      };
+      return createDestroyResult(this, {
+        crystalValue: 0,
+        scoreValue: 0,
+      });
     }
 
     this.health = Math.max(0, this.health - amount);
@@ -144,31 +213,29 @@ export class Asteroid extends Entity {
         destroyed: false,
         asteroid: this,
         fragments: [],
-        crystalValue: 0
+        crystalValue: 0,
+        scoreValue: 0,
       };
     }
 
     return this.destroy();
   }
 
-  destroy() {
+  destroy(options = {}) {
     if (!this.active) {
-      return {
-        destroyed: true,
-        asteroid: this,
-        fragments: [],
-        crystalValue: 0
-      };
+      return createDestroyResult(this, {
+        crystalValue: 0,
+        scoreValue: 0,
+      });
     }
 
     this.active = false;
 
-    return {
-      destroyed: true,
-      asteroid: this,
-      fragments: this.split(),
-      crystalValue: this.crystalValue
-    };
+    return createDestroyResult(this, {
+      fragments: options.skipFragments === true ? [] : this.split(),
+      crystalValue: this.crystalValue,
+      scoreValue: this.scoreValue,
+    });
   }
 
   split() {
@@ -195,8 +262,8 @@ export class Asteroid extends Entity {
           vx: this.vx * 0.4 + Math.cos(angle) * speed,
           vy: this.vy * 0.4 + Math.sin(angle) * speed,
           rotation: randomRange(0, FULL_TURN),
-          rotationSpeed: createSpin(-0.6, 0.6)
-        }
+          rotationSpeed: createSpin(-0.6, 0.6),
+        },
       ));
     }
 
@@ -209,7 +276,193 @@ export class Asteroid extends Entity {
 
     return this.vertices.map((vertex) => ({
       x: this.x + vertex.x * cos - vertex.y * sin,
-      y: this.y + vertex.x * sin + vertex.y * cos
+      y: this.y + vertex.x * sin + vertex.y * cos,
     }));
+  }
+}
+
+export class Mine extends Entity {
+  constructor(x, y, options = {}) {
+    const radius = options.radius ?? DEFAULT_MINE_RADIUS;
+    super(x, y, radius);
+
+    this.entityType = "mine";
+    this.size = "mine";
+    this.baseRadius = radius;
+    this.health = options.health ?? 1;
+    this.maxHealth = this.health;
+    this.scoreValue = options.scoreValue ?? DEFAULT_MINE_SCORE;
+    this.crystalValue = options.crystalValue ?? 1;
+    this.contactDamage = options.contactDamage ?? DEFAULT_MINE_DAMAGE;
+    this.rotation = options.rotation ?? randomRange(0, FULL_TURN);
+    this.rotationSpeed = options.rotationSpeed ?? createSpin(-0.6, 0.6);
+    this.pulseFrequency = options.pulseFrequency ?? 2;
+    this.pulseTime = options.pulseTime ?? randomRange(0, FULL_TURN);
+    this.vertices = createRegularVertices(this.radius, 16);
+    this.wrap = options.wrap ?? false;
+  }
+
+  update(dt) {
+    this.rotation += this.rotationSpeed * dt;
+    this.pulseTime += dt;
+    this.radius = this.baseRadius * (1 + (Math.sin(this.pulseTime * FULL_TURN * this.pulseFrequency) * 0.12));
+    this.vertices = createRegularVertices(this.radius, 16);
+  }
+
+  hit(amount = 1) {
+    return this.takeDamage(amount);
+  }
+
+  damage(amount = 1) {
+    return this.takeDamage(amount);
+  }
+
+  takeDamage(amount = 1) {
+    if (!this.active) {
+      return createDestroyResult(this, {
+        crystalValue: 0,
+        scoreValue: 0,
+      });
+    }
+
+    this.health = Math.max(0, this.health - amount);
+
+    if (this.health > 0) {
+      return {
+        destroyed: false,
+        asteroid: this,
+        fragments: [],
+        crystalValue: 0,
+        scoreValue: 0,
+      };
+    }
+
+    return this.destroy();
+  }
+
+  destroy() {
+    if (!this.active) {
+      return createDestroyResult(this, {
+        crystalValue: 0,
+        scoreValue: 0,
+      });
+    }
+
+    this.active = false;
+    return createDestroyResult(this);
+  }
+}
+
+export class Boss extends Entity {
+  constructor(x, y, options = {}) {
+    const radius = options.radius ?? DEFAULT_BOSS_RADIUS;
+    super(x, y, radius);
+
+    this.entityType = "boss";
+    this.size = "boss";
+    this.health = options.health ?? DEFAULT_BOSS_HEALTH;
+    this.maxHealth = this.health;
+    this.scoreValue = options.scoreValue ?? DEFAULT_BOSS_SCORE;
+    this.crystalValue = options.crystalValue ?? 5;
+    this.contactDamage = options.contactDamage ?? 20;
+    this.rotation = options.rotation ?? randomRange(0, FULL_TURN);
+    this.rotationSpeed = options.rotationSpeed ?? createSpin(-0.18, 0.18);
+    this.vertices = options.vertices ?? createRegularVertices(this.radius, 8);
+    this.vx = options.vx ?? randomRange(-16, 16);
+    this.vy = options.vy ?? randomRange(-16, 16);
+    this.fireInterval = options.fireInterval ?? DEFAULT_BOSS_FIRE_INTERVAL;
+    this.fireCooldown = options.fireCooldown ?? this.fireInterval;
+    this.bulletSpeed = options.bulletSpeed ?? DEFAULT_BOSS_BULLET_SPEED;
+    this.bulletDamage = options.bulletDamage ?? DEFAULT_BOSS_BULLET_DAMAGE;
+    this.bulletLifetime = options.bulletLifetime ?? DEFAULT_BOSS_BULLET_LIFETIME;
+  }
+
+  update(dt) {
+    this.x += this.vx * dt;
+    this.y += this.vy * dt;
+    this.rotation += this.rotationSpeed * dt;
+    this.fireCooldown = Math.max(0, this.fireCooldown - dt);
+
+    if (this.fireCooldown > 0 || !this.active) {
+      return null;
+    }
+
+    this.fireCooldown = this.fireInterval;
+
+    return {
+      bullets: this.fireSpread(),
+    };
+  }
+
+  fireSpread() {
+    const bullets = [];
+    const bulletCount = 8;
+    const angleStep = FULL_TURN / bulletCount;
+    const spawnDistance = this.radius + 10;
+
+    for (let index = 0; index < bulletCount; index += 1) {
+      const angle = this.rotation + (angleStep * index);
+      bullets.push(
+        new HostileBullet(
+          this.x + Math.cos(angle) * spawnDistance,
+          this.y + Math.sin(angle) * spawnDistance,
+          angle,
+          this.bulletSpeed,
+          {
+            damage: this.bulletDamage,
+            life: this.bulletLifetime,
+            vx: this.vx,
+            vy: this.vy,
+            owner: "boss",
+            color: "#FFFFFF",
+          },
+        ),
+      );
+    }
+
+    return bullets;
+  }
+
+  hit(amount = 1) {
+    return this.takeDamage(amount);
+  }
+
+  damage(amount = 1) {
+    return this.takeDamage(amount);
+  }
+
+  takeDamage(amount = 1) {
+    if (!this.active) {
+      return createDestroyResult(this, {
+        crystalValue: 0,
+        scoreValue: 0,
+      });
+    }
+
+    this.health = Math.max(0, this.health - amount);
+
+    if (this.health > 0) {
+      return {
+        destroyed: false,
+        asteroid: this,
+        fragments: [],
+        crystalValue: 0,
+        scoreValue: 0,
+      };
+    }
+
+    return this.destroy();
+  }
+
+  destroy() {
+    if (!this.active) {
+      return createDestroyResult(this, {
+        crystalValue: 0,
+        scoreValue: 0,
+      });
+    }
+
+    this.active = false;
+    return createDestroyResult(this);
   }
 }

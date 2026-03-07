@@ -1,24 +1,32 @@
-import { Entity } from './engine.js';
+import { Entity } from "./engine.js";
 
-export const CRYSTAL_RADIUS = 8;
+export const GEOM_RADIUS = 6;
+export const CRYSTAL_RADIUS = GEOM_RADIUS;
 export const CRYSTAL_LIFETIME = 10;
+export const GEOM_MULTIPLIER_BONUS = 0.1;
 
 function randomRange(min, max) {
   return min + Math.random() * (max - min);
 }
 
-export class Crystal extends Entity {
+export class Geom extends Entity {
   constructor(x, y, value = 1, options = {}) {
-    super(x, y, CRYSTAL_RADIUS);
+    super(x, y, options.radius ?? GEOM_RADIUS);
 
-    this.value = Math.max(1, value);
+    this.resourceType = options.resourceType ?? "geom";
+    this.value = Math.max(1, Math.floor(value ?? 1));
+    this.multiplierValue = Number.isFinite(options.multiplierValue)
+      ? Math.max(0, options.multiplierValue)
+      : GEOM_MULTIPLIER_BONUS;
     this.lifetime = options.lifetime ?? CRYSTAL_LIFETIME;
     this.age = 0;
     this.rotation = options.rotation ?? randomRange(0, Math.PI * 2);
-    this.rotationSpeed = options.rotationSpeed ?? randomRange(-1.5, 1.5);
+    this.rotationSpeed = options.rotationSpeed ?? randomRange(-2.2, 2.2);
     this.vx = options.vx ?? randomRange(-26, 26);
     this.vy = options.vy ?? randomRange(-26, 26);
     this.pulseOffset = options.pulseOffset ?? randomRange(0, Math.PI * 2);
+    this.color = options.color ?? "#FFFF00";
+    this.shape = options.shape ?? "square";
   }
 
   update(dt) {
@@ -50,7 +58,7 @@ export class Crystal extends Entity {
     }
 
     const distance = Math.sqrt(distanceSquared);
-    const pull = 140 + (1 - distance / range) * 240;
+    const pull = 140 + ((1 - distance / range) * 240);
 
     this.vx += (dx / distance) * pull * dt;
     this.vy += (dy / distance) * pull * dt;
@@ -69,5 +77,11 @@ export class Crystal extends Entity {
 
   get remainingLifetime() {
     return Math.max(0, this.lifetime - this.age);
+  }
+}
+
+export class Crystal extends Geom {
+  constructor(x, y, value = 1, options = {}) {
+    super(x, y, value, options);
   }
 }
