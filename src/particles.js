@@ -1,11 +1,65 @@
 const TAU = Math.PI * 2;
 
+const VOID_NEON_PALETTE = Object.freeze({
+  primaryCyan: "#00F0FF",
+  accentGold: "#FFD700",
+  dangerRed: "#FF3E3E",
+  comboMagenta: "#FF00FF",
+  bgVoid: "#020408",
+  textHigh: "#F0F9FF",
+  textLow: "#6B8BA4",
+});
+
+const COLOR_ALIASES = new Map(
+  Object.entries({
+    "#00ffff": VOID_NEON_PALETTE.primaryCyan,
+    "#7df9ff": VOID_NEON_PALETTE.textHigh,
+    "#ffd700": VOID_NEON_PALETTE.accentGold,
+    "#fff0a8": VOID_NEON_PALETTE.textHigh,
+    "#ffd166": VOID_NEON_PALETTE.accentGold,
+    "#ff944d": VOID_NEON_PALETTE.accentGold,
+    "#ff9b54": VOID_NEON_PALETTE.accentGold,
+    "#ff9f54": VOID_NEON_PALETTE.accentGold,
+    "#ff6633": VOID_NEON_PALETTE.dangerRed,
+    "#ff6f3c": VOID_NEON_PALETTE.dangerRed,
+    "#ff8f7a": VOID_NEON_PALETTE.dangerRed,
+    "#fff3d1": VOID_NEON_PALETTE.textHigh,
+    "#fff4c6": VOID_NEON_PALETTE.textHigh,
+    "#ffffff": VOID_NEON_PALETTE.textHigh,
+    "rgba(255, 213, 168, 0.85)": VOID_NEON_PALETTE.accentGold,
+  })
+);
+
 function randomBetween(min, max) {
   return min + Math.random() * (max - min);
 }
 
 function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
+}
+
+function getComboActive(options = {}) {
+  return options.comboActive === true || (Number.isFinite(options.combo) && options.combo >= 3);
+}
+
+function normalizeColor(color, fallback = VOID_NEON_PALETTE.textHigh) {
+  if (typeof color !== "string" || !color.trim()) {
+    return fallback;
+  }
+
+  const normalized = color.trim();
+  return COLOR_ALIASES.get(normalized.toLowerCase()) ?? normalized;
+}
+
+function resolveEffectColors(colors, fallbackColors, options = {}) {
+  const base = Array.isArray(colors) && colors.length > 0 ? colors : fallbackColors;
+  const resolved = base.map((color) => normalizeColor(color)).filter(Boolean);
+
+  if (getComboActive(options) && !resolved.includes(VOID_NEON_PALETTE.comboMagenta)) {
+    resolved.push(VOID_NEON_PALETTE.comboMagenta);
+  }
+
+  return resolved;
 }
 
 export class ParticleSystem {
@@ -90,7 +144,11 @@ export class ParticleSystem {
       case "thrust":
         return this.spawnThrust(payload.x, payload.y, payload.angle ?? 0, payload);
       case "shipHit":
-        return this.spawnExplosion(payload.x, payload.y, { ...payload, count: payload.count ?? 28, radius: payload.radius ?? 10 });
+        return this.spawnExplosion(payload.x, payload.y, {
+          ...payload,
+          count: payload.count ?? 28,
+          radius: payload.radius ?? 10,
+        });
       case "shipDeath":
         return this.spawnShipDeath(payload.x ?? payload.ship?.x ?? 0, payload.y ?? payload.ship?.y ?? 0, payload);
       default:
@@ -102,7 +160,16 @@ export class ParticleSystem {
     const count = options.count ?? 24;
     const speed = options.speed ?? 260;
     const radius = options.radius ?? 0;
-    const colors = options.colors ?? ["#ff6633", "#ff944d", "#ffd166", "#fff3d1"];
+    const colors = resolveEffectColors(
+      options.colors,
+      [
+        VOID_NEON_PALETTE.dangerRed,
+        VOID_NEON_PALETTE.accentGold,
+        VOID_NEON_PALETTE.textHigh,
+        VOID_NEON_PALETTE.primaryCyan,
+      ],
+      options
+    );
     const particles = [];
 
     for (let index = 0; index < count; index += 1) {
@@ -143,8 +210,8 @@ export class ParticleSystem {
         life: 0.2,
         maxLife: 0.2,
         drag: 1,
-        color: "#ffd166",
-        glowColor: "#ff944d",
+        color: VOID_NEON_PALETTE.accentGold,
+        glowColor: VOID_NEON_PALETTE.dangerRed,
         glow: 12,
         shape: "ring",
         lineWidth: 1.8,
@@ -158,12 +225,17 @@ export class ParticleSystem {
     const count = options.count ?? 4;
     const spread = options.spread ?? 0.45;
     const speed = options.speed ?? 120;
+    const colors = resolveEffectColors(
+      options.colors,
+      [VOID_NEON_PALETTE.accentGold, VOID_NEON_PALETTE.primaryCyan, VOID_NEON_PALETTE.textHigh],
+      options
+    );
     const particles = [];
 
     for (let index = 0; index < count; index += 1) {
       const particleAngle = angle + Math.PI + randomBetween(-spread, spread);
       const velocity = randomBetween(speed * 0.5, speed);
-      const color = Math.random() > 0.35 ? "#ff9b54" : "#00ffff";
+      const color = colors[index % colors.length];
       const life = randomBetween(0.12, 0.28);
 
       particles.push(
@@ -194,6 +266,11 @@ export class ParticleSystem {
   spawnCollection(x = 0, y = 0, options = {}) {
     const count = options.count ?? 14;
     const speed = options.speed ?? 180;
+    const colors = resolveEffectColors(
+      options.colors,
+      [VOID_NEON_PALETTE.accentGold, VOID_NEON_PALETTE.textHigh],
+      options
+    );
     const particles = [];
 
     for (let index = 0; index < count; index += 1) {
@@ -201,6 +278,7 @@ export class ParticleSystem {
       const velocity = randomBetween(speed * 0.25, speed);
       const diamond = Math.random() > 0.45;
       const life = randomBetween(0.22, 0.58);
+      const color = diamond ? colors[0] : colors[Math.min(1, colors.length - 1)];
       particles.push(
         this.addParticle({
           x,
@@ -212,8 +290,8 @@ export class ParticleSystem {
           life,
           maxLife: life,
           drag: 0.88,
-          color: diamond ? "#ffd700" : "#fff4c6",
-          glowColor: "#ffd700",
+          color,
+          glowColor: VOID_NEON_PALETTE.accentGold,
           glow: randomBetween(10, 18),
           shape: diamond ? "diamond" : "glow",
           spin: randomBetween(-7, 7),
@@ -229,7 +307,16 @@ export class ParticleSystem {
     const radius = options.radius ?? 18;
     const speed = options.speed ?? 340;
     const lifetime = options.lifetime ?? 1.2;
-    const colors = options.colors ?? ["#00ffff", "#7df9ff", "#ff9f54", "#ff6f3c", "#ffffff"];
+    const colors = resolveEffectColors(
+      options.colors,
+      [
+        VOID_NEON_PALETTE.primaryCyan,
+        VOID_NEON_PALETTE.textHigh,
+        VOID_NEON_PALETTE.accentGold,
+        VOID_NEON_PALETTE.dangerRed,
+      ],
+      options
+    );
     const particles = [];
 
     for (let index = 0; index < count; index += 1) {
@@ -252,7 +339,7 @@ export class ParticleSystem {
           maxLife: life,
           drag: 0.9,
           color,
-          glowColor: color === "#ffffff" ? "#7df9ff" : color,
+          glowColor: color === VOID_NEON_PALETTE.textHigh ? VOID_NEON_PALETTE.primaryCyan : color,
           glow: randomBetween(14, 28),
           shape: streak ? "streak" : "glow",
           length: randomBetween(8, 20),
@@ -273,11 +360,12 @@ export class ParticleSystem {
         life: lifetime,
         maxLife: lifetime,
         drag: 1,
-        color: "rgba(255, 213, 168, 0.85)",
-        glowColor: "#7df9ff",
+        color: VOID_NEON_PALETTE.accentGold,
+        glowColor: VOID_NEON_PALETTE.primaryCyan,
         glow: 20,
         shape: "ring",
         lineWidth: 2.8,
+        alpha: 0.82,
       })
     );
 
@@ -285,6 +373,8 @@ export class ParticleSystem {
   }
 
   addParticle(particle) {
+    const color = normalizeColor(particle.color, VOID_NEON_PALETTE.textHigh);
+    const glowColor = normalizeColor(particle.glowColor ?? color, color);
     const normalized = {
       x: particle.x ?? 0,
       y: particle.y ?? 0,
@@ -295,8 +385,8 @@ export class ParticleSystem {
       life: Math.max(0.01, particle.life ?? 0.3),
       maxLife: Math.max(0.01, particle.maxLife ?? particle.life ?? 0.3),
       drag: clamp(particle.drag ?? 0.98, 0, 1),
-      color: particle.color ?? "#ffffff",
-      glowColor: particle.glowColor ?? particle.color ?? "#ffffff",
+      color,
+      glowColor,
       glow: particle.glow ?? 10,
       shape: particle.shape ?? "glow",
       spin: particle.spin ?? 0,
@@ -304,6 +394,7 @@ export class ParticleSystem {
       alpha: particle.alpha ?? 1,
       length: particle.length ?? 8,
       lineWidth: particle.lineWidth ?? 1.4,
+      comboAccent: particle.comboAccent ?? true,
       active: true,
     };
 

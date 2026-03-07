@@ -1,16 +1,23 @@
 const TAU = Math.PI * 2;
 
 const DEFAULT_PALETTE = {
-  background: "#050816",
-  backgroundAccent: "#0d1531",
-  cyan: "#00ffff",
-  cyanSoft: "#7df9ff",
-  gold: "#ffd700",
-  goldSoft: "#fff0a8",
-  asteroid: "#7a8eaa",
-  asteroidFill: "rgba(90, 110, 145, 0.18)",
-  explosion: "#ff6633",
-  explosionSoft: "#ffd166",
+  primaryCyan: "#00F0FF",
+  accentGold: "#FFD700",
+  dangerRed: "#FF3E3E",
+  comboMagenta: "#FF00FF",
+  bgVoid: "#020408",
+  bgPanel: "#0B121B",
+  secondaryMuted: "#1A2B3C",
+  textHigh: "#F0F9FF",
+  textLow: "#6B8BA4",
+  cyan: "#00F0FF",
+  cyanSoft: "#F0F9FF",
+  gold: "#FFD700",
+  goldSoft: "#F0F9FF",
+  asteroid: "#6B8BA4",
+  asteroidFill: "#1A2B3C",
+  explosion: "#FF3E3E",
+  explosionSoft: "#FFD700",
 };
 
 function clamp(value, min, max) {
@@ -36,6 +43,67 @@ function isFiniteNumber(value) {
 
 function normalizeRotation(rotation = 0) {
   return isFiniteNumber(rotation) ? rotation : 0;
+}
+
+function parseColor(color) {
+  if (typeof color !== "string") {
+    return null;
+  }
+
+  const normalized = color.trim();
+  if (!normalized) {
+    return null;
+  }
+
+  if (normalized.startsWith("#")) {
+    const hex = normalized.slice(1);
+    const expanded = hex.length === 3 ? hex.split("").map((value) => value + value).join("") : hex;
+    if (expanded.length !== 6) {
+      return null;
+    }
+
+    const value = Number.parseInt(expanded, 16);
+    if (!Number.isFinite(value)) {
+      return null;
+    }
+
+    return {
+      r: (value >> 16) & 255,
+      g: (value >> 8) & 255,
+      b: value & 255,
+    };
+  }
+
+  const match = normalized.match(/^rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)/i);
+  if (!match) {
+    return null;
+  }
+
+  return {
+    r: clamp(Number.parseFloat(match[1]), 0, 255),
+    g: clamp(Number.parseFloat(match[2]), 0, 255),
+    b: clamp(Number.parseFloat(match[3]), 0, 255),
+  };
+}
+
+function withAlpha(color, alpha = 1) {
+  const parsed = parseColor(color);
+  if (!parsed) {
+    return color;
+  }
+
+  return `rgba(${Math.round(parsed.r)}, ${Math.round(parsed.g)}, ${Math.round(parsed.b)}, ${clamp(alpha, 0, 1)})`;
+}
+
+function mixColors(colorA, colorB, weight = 0.5) {
+  const parsedA = parseColor(colorA);
+  const parsedB = parseColor(colorB);
+  if (!parsedA || !parsedB) {
+    return weight >= 0.5 ? colorB : colorA;
+  }
+
+  const t = clamp(weight, 0, 1);
+  return `rgb(${Math.round(parsedA.r + (parsedB.r - parsedA.r) * t)}, ${Math.round(parsedA.g + (parsedB.g - parsedA.g) * t)}, ${Math.round(parsedA.b + (parsedB.b - parsedA.b) * t)})`;
 }
 
 function getThrustIntensity(ship) {
@@ -94,6 +162,9 @@ export class Renderer {
     this._shakeAmplitude = 0;
     this._shakeDuration = 0;
     this._shakeTimer = 0;
+    this._damageFlashTimer = 0;
+    this._damageFlashDuration = 0.1;
+    this._lastShipDamageFlashTimer = 0;
     this._bgGradient = null;
     this._vignetteGradient = null;
     this._gradientWidth = 0;
@@ -177,23 +248,70 @@ export class Renderer {
     }
   }
 
+  flashDamage(duration = this._damageFlashDuration) {
+    const nextDuration = isFiniteNumber(duration) ? Math.max(0, duration) : this._damageFlashDuration;
+    if (nextDuration <= 0) {
+      return;
+    }
+
+    this._damageFlashDuration = nextDuration;
+    this._damageFlashTimer = Math.max(this._damageFlashTimer, nextDuration);
+  }
+
+  updateDamageFlash(dt, ship) {
+    this._damageFlashTimer = Math.max(0, this._damageFlashTimer - dt);
+
+    const shipDamageFlashTimer = Math.max(0, ship?.damageFlashTimer ?? 0);
+    if (shipDamageFlashTimer > 0 && shipDamageFlashTimer > this._lastShipDamageFlashTimer + 0.0001) {
+      this.flashDamage();
+    }
+    this._lastShipDamageFlashTimer = shipDamageFlashTimer;
+  }
+
   createStarLayers(starDensity = 1) {
     const layerSpecs = [
-      { count: Math.round(70 * starDensity), size: [0.8, 1.5], alpha: [0.18, 0.4], parallax: 0.06, drift: 1.5 },
-      { count: Math.round(45 * starDensity), size: [1.2, 2.1], alpha: [0.28, 0.6], parallax: 0.12, drift: 4 },
-      { count: Math.round(25 * starDensity), size: [1.8, 3.2], alpha: [0.4, 0.9], parallax: 0.22, drift: 7 },
+      {
+        count: Math.round(84 * starDensity),
+        size: [0.7, 1.3],
+        alpha: [0.08, 0.22],
+        parallax: 0.025,
+        drift: 0.1,
+        color: this.palette.textLow,
+        altColor: this.palette.secondaryMuted,
+        glow: 3,
+      },
+      {
+        count: Math.round(54 * starDensity),
+        size: [1.1, 1.9],
+        alpha: [0.18, 0.52],
+        parallax: 0.06,
+        drift: 0.3,
+        color: this.palette.textHigh,
+        altColor: this.palette.primaryCyan,
+        glow: 5,
+      },
+      {
+        count: Math.round(30 * starDensity),
+        size: [1.8, 3],
+        alpha: [0.45, 0.95],
+        parallax: 0.12,
+        drift: 0.8,
+        color: this.palette.primaryCyan,
+        altColor: this.palette.textHigh,
+        glow: 7,
+      },
     ];
 
-    return layerSpecs.map((spec, layerIndex) => ({
+    return layerSpecs.map((spec) => ({
       ...spec,
       stars: Array.from({ length: spec.count }, () => ({
         x: Math.random() * this.width,
         y: Math.random() * this.height,
         size: randomBetween(spec.size[0], spec.size[1]),
         alpha: randomBetween(spec.alpha[0], spec.alpha[1]),
-        twinkle: randomBetween(0.8, 2.5),
+        twinkle: randomBetween(0.6, 2.1),
         phase: Math.random() * TAU,
-        hue: layerIndex === 2 && Math.random() > 0.6 ? this.palette.goldSoft : this.palette.cyanSoft,
+        color: Math.random() > 0.72 ? spec.altColor : spec.color,
       })),
     }));
   }
@@ -203,13 +321,18 @@ export class Renderer {
     this.time += frameDt;
     this.updateShake(frameDt);
     const state = this.normalizeState(gameState);
+    this.updateDamageFlash(frameDt, state.ship);
+
     const { ctx } = this;
+    if (!ctx) {
+      return;
+    }
 
     ctx.save();
     try {
       ctx.translate(this.shakeX, this.shakeY);
       this.safeDraw("background", () => this.drawBackground(state));
-      this.safeDraw("particles", () => this.drawParticles(state.particles));
+      this.safeDraw("particles", () => this.drawParticles(state.particles, state.combo));
       this.safeDraw("asteroids", () => this.drawAsteroids(state.asteroids));
       this.safeDraw("threat indicators", () =>
         this.drawThreatIndicators(state.asteroids, state.screenWidth, state.screenHeight)
@@ -217,18 +340,28 @@ export class Renderer {
       this.safeDraw("crystals", () => this.drawCrystals(state.crystals));
       this.safeDraw("bullets", () => this.drawBullets(state.bullets));
       this.safeDraw("ship", () => this.drawShip(state.ship, state));
-
-      if (state.bannerText) {
-        this.safeDraw("banner", () => this.drawBanner(state.bannerText));
-      }
     } catch (error) {
       this.logDrawError("frame", error);
     } finally {
       ctx.restore();
     }
+
+    this.safeDraw("low health vignette", () => this.drawLowHealthVignette(state));
+    if (state.bannerText) {
+      this.safeDraw("banner", () => this.drawBanner(state.bannerText));
+    }
+    this.safeDraw("hull integrity", () => this.drawHullIntegrity(state));
+    this.safeDraw("damage flash", () => this.drawDamageFlash());
   }
 
   normalizeState(gameState) {
+    const ship = gameState.ship ?? null;
+    const maxShield =
+      isFiniteNumber(gameState.maxShield) && gameState.maxShield > 0
+        ? gameState.maxShield
+        : ship?.stats?.shieldMax ?? 100;
+    const shield = isFiniteNumber(gameState.shield) ? gameState.shield : ship?.shield ?? 0;
+
     return {
       bullets: Array.isArray(gameState.bullets) ? gameState.bullets : [],
       asteroids: Array.isArray(gameState.asteroids) ? gameState.asteroids : [],
@@ -236,10 +369,46 @@ export class Renderer {
       particles: Array.isArray(gameState.particles) ? gameState.particles : [],
       screenWidth: isFiniteNumber(gameState.screenWidth) && gameState.screenWidth > 0 ? gameState.screenWidth : this.width,
       screenHeight: isFiniteNumber(gameState.screenHeight) && gameState.screenHeight > 0 ? gameState.screenHeight : this.height,
-      ship: gameState.ship ?? null,
+      ship,
       bannerText: gameState.bannerText ?? gameState.waveMessage ?? "",
-      shield: gameState.shield ?? 0,
-      maxShield: gameState.maxShield ?? 100,
+      shield,
+      maxShield,
+      combo: Math.max(0, gameState.combo ?? 0),
+      comboTimer: Math.max(0, gameState.comboTimer ?? 0),
+    };
+  }
+
+  getHullMetrics(gameState) {
+    const maxHull = Math.max(1, gameState.maxShield ?? gameState.ship?.stats?.shieldMax ?? 100);
+    const hull = clamp(gameState.shield ?? gameState.ship?.shield ?? 0, 0, maxHull);
+    return {
+      hull,
+      maxHull,
+      ratio: clamp(hull / maxHull, 0, 1),
+    };
+  }
+
+  getHullColorProfile(ratio) {
+    if (ratio <= 0.15) {
+      return {
+        start: mixColors(this.palette.dangerRed, this.palette.textHigh, 0.22),
+        end: this.palette.dangerRed,
+        glow: this.palette.dangerRed,
+      };
+    }
+
+    if (ratio <= 0.4) {
+      return {
+        start: mixColors(this.palette.accentGold, this.palette.textHigh, 0.18),
+        end: this.palette.accentGold,
+        glow: this.palette.accentGold,
+      };
+    }
+
+    return {
+      start: mixColors(this.palette.primaryCyan, this.palette.textHigh, 0.18),
+      end: this.palette.primaryCyan,
+      glow: this.palette.primaryCyan,
     };
   }
 
@@ -248,6 +417,8 @@ export class Renderer {
     const ship = gameState.ship;
     const shipX = ship?.x ?? this.width * 0.5;
     const shipY = ship?.y ?? this.height * 0.5;
+    const offsetX = shipX - this.width * 0.5;
+    const offsetY = shipY - this.height * 0.5;
     const overscan = Math.ceil(Math.max(Math.abs(this.shakeX), Math.abs(this.shakeY), 24));
 
     this.ensureBackgroundGradients();
@@ -255,8 +426,8 @@ export class Renderer {
     ctx.fillStyle = this._bgGradient;
     ctx.fillRect(-overscan, -overscan, this.width + overscan * 2, this.height + overscan * 2);
 
-    this.drawNebula(shipX, shipY);
-    this.drawStarLayers(shipX, shipY);
+    this.drawNebula(offsetX, offsetY);
+    this.drawStarLayers(offsetX, offsetY);
 
     ctx.fillStyle = this._vignetteGradient;
     ctx.fillRect(-overscan, -overscan, this.width + overscan * 2, this.height + overscan * 2);
@@ -277,44 +448,44 @@ export class Renderer {
     this._gradientHeight = this.height;
 
     const background = ctx.createLinearGradient(0, 0, this.width, this.height);
-    background.addColorStop(0, this.palette.background);
-    background.addColorStop(0.55, this.palette.backgroundAccent);
-    background.addColorStop(1, "#02040d");
+    background.addColorStop(0, this.palette.bgVoid);
+    background.addColorStop(0.52, this.palette.bgPanel);
+    background.addColorStop(1, this.palette.secondaryMuted);
     this._bgGradient = background;
 
     const vignette = ctx.createRadialGradient(
       this.width * 0.5,
       this.height * 0.5,
-      Math.min(this.width, this.height) * 0.15,
+      Math.min(this.width, this.height) * 0.14,
       this.width * 0.5,
       this.height * 0.5,
-      Math.max(this.width, this.height) * 0.7
+      Math.max(this.width, this.height) * 0.74
     );
-    vignette.addColorStop(0, "rgba(0, 0, 0, 0)");
-    vignette.addColorStop(1, "rgba(0, 0, 0, 0.45)");
+    vignette.addColorStop(0, withAlpha(this.palette.bgVoid, 0));
+    vignette.addColorStop(1, withAlpha(this.palette.bgVoid, 0.62));
     this._vignetteGradient = vignette;
   }
 
-  drawNebula(shipX, shipY) {
+  drawNebula(offsetX, offsetY) {
     const { ctx } = this;
     const nebulae = [
       {
-        x: this.width * 0.23 - shipX * 0.018,
-        y: this.height * 0.28 - shipY * 0.014,
+        x: this.width * 0.24 - offsetX * 0.028,
+        y: this.height * 0.3 - offsetY * 0.018,
         radius: 220,
-        color: "rgba(0, 255, 255, 0.07)",
+        color: withAlpha(this.palette.primaryCyan, 0.08),
       },
       {
-        x: this.width * 0.78 - shipX * 0.03,
-        y: this.height * 0.65 - shipY * 0.02,
-        radius: 280,
-        color: "rgba(255, 163, 102, 0.08)",
+        x: this.width * 0.8 - offsetX * 0.036,
+        y: this.height * 0.68 - offsetY * 0.024,
+        radius: 260,
+        color: withAlpha(this.palette.comboMagenta, 0.055),
       },
       {
-        x: this.width * 0.58 - shipX * 0.012,
-        y: this.height * 0.16 - shipY * 0.01,
-        radius: 180,
-        color: "rgba(92, 124, 250, 0.08)",
+        x: this.width * 0.58 - offsetX * 0.018,
+        y: this.height * 0.18 - offsetY * 0.014,
+        radius: 170,
+        color: withAlpha(this.palette.accentGold, 0.05),
       },
     ];
 
@@ -325,7 +496,7 @@ export class Renderer {
       for (const nebula of nebulae) {
         const gradient = ctx.createRadialGradient(nebula.x, nebula.y, 0, nebula.x, nebula.y, nebula.radius);
         gradient.addColorStop(0, nebula.color);
-        gradient.addColorStop(1, "rgba(0, 0, 0, 0)");
+        gradient.addColorStop(1, withAlpha(this.palette.bgVoid, 0));
         ctx.fillStyle = gradient;
         ctx.beginPath();
         ctx.arc(nebula.x, nebula.y, nebula.radius, 0, TAU);
@@ -336,25 +507,135 @@ export class Renderer {
     }
   }
 
-  drawStarLayers(shipX, shipY) {
+  drawStarLayers(offsetX, offsetY) {
     const { ctx } = this;
     ctx.save();
     try {
       for (const layer of this.starLayers) {
         for (const star of layer.stars) {
-          const x = wrap(star.x - shipX * layer.parallax + this.time * layer.drift, this.width);
-          const y = wrap(star.y - shipY * layer.parallax * 0.75, this.height);
-          const alpha = star.alpha * (0.7 + Math.sin(this.time * star.twinkle + star.phase) * 0.3);
+          const x = wrap(star.x - offsetX * layer.parallax + this.time * layer.drift, this.width);
+          const y = wrap(star.y - offsetY * layer.parallax * 0.72, this.height);
+          const alpha = clamp(star.alpha * (0.78 + Math.sin(this.time * star.twinkle + star.phase) * 0.22), 0, 1);
 
           ctx.globalAlpha = alpha;
-          ctx.shadowBlur = layer.size[1] * 4;
-          ctx.shadowColor = star.hue;
-          ctx.fillStyle = star.hue;
+          ctx.shadowBlur = star.size * layer.glow;
+          ctx.shadowColor = star.color;
+          ctx.fillStyle = star.color;
           ctx.beginPath();
           ctx.arc(x, y, star.size, 0, TAU);
           ctx.fill();
         }
       }
+    } finally {
+      ctx.restore();
+    }
+  }
+
+  drawLowHealthVignette(gameState) {
+    const { ctx } = this;
+    const { ratio } = this.getHullMetrics(gameState);
+    if (ratio >= 0.25) {
+      return;
+    }
+
+    const intensity = clamp((0.25 - ratio) / 0.25, 0, 1);
+    const pulse = 0.7 + (Math.sin(this.time * 5.5) * 0.5 + 0.5) * 0.6;
+    const edgeAlpha = intensity * (0.08 + pulse * 0.08);
+    const centerX = this.width * 0.5;
+    const centerY = this.height * 0.5;
+    const gradient = ctx.createRadialGradient(
+      centerX,
+      centerY,
+      Math.min(this.width, this.height) * 0.34,
+      centerX,
+      centerY,
+      Math.max(this.width, this.height) * 0.82
+    );
+
+    gradient.addColorStop(0, withAlpha(this.palette.dangerRed, 0));
+    gradient.addColorStop(0.72, withAlpha(this.palette.dangerRed, edgeAlpha * 0.18));
+    gradient.addColorStop(1, withAlpha(this.palette.dangerRed, edgeAlpha));
+
+    ctx.save();
+    try {
+      ctx.fillStyle = gradient;
+      ctx.fillRect(0, 0, this.width, this.height);
+
+      ctx.strokeStyle = withAlpha(this.palette.dangerRed, edgeAlpha * 0.72);
+      ctx.lineWidth = 18;
+      ctx.shadowColor = withAlpha(this.palette.dangerRed, edgeAlpha);
+      ctx.shadowBlur = 32;
+      ctx.beginPath();
+      ctx.roundRect(18, 18, this.width - 36, this.height - 36, 28);
+      ctx.stroke();
+    } finally {
+      ctx.restore();
+    }
+  }
+
+  drawDamageFlash() {
+    if (this._damageFlashTimer <= 0) {
+      return;
+    }
+
+    const { ctx } = this;
+    ctx.save();
+    try {
+      ctx.fillStyle = withAlpha(this.palette.dangerRed, 0.15);
+      ctx.fillRect(0, 0, this.width, this.height);
+    } finally {
+      ctx.restore();
+    }
+  }
+
+  drawHullIntegrity(gameState) {
+    const { ctx } = this;
+    const { hull, maxHull, ratio } = this.getHullMetrics(gameState);
+    const barWidth = 240;
+    const barHeight = 14;
+    const x = this.width * 0.5 - barWidth * 0.5;
+    const y = this.height - 42;
+    const colors = this.getHullColorProfile(ratio);
+    const pulse = ratio <= 0.15 ? 0.82 + (Math.sin(this.time * 7) * 0.5 + 0.5) * 0.3 : 1;
+
+    ctx.save();
+    try {
+      ctx.fillStyle = withAlpha(this.palette.bgPanel, 0.88);
+      ctx.strokeStyle = withAlpha(colors.glow, 0.3);
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.roundRect(x - 18, y - 22, barWidth + 36, 50, 18);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = withAlpha(this.palette.secondaryMuted, 0.9);
+      ctx.beginPath();
+      ctx.roundRect(x, y, barWidth, barHeight, 8);
+      ctx.fill();
+
+      const fillWidth = Math.max(0, barWidth * ratio);
+      if (fillWidth > 0) {
+        const gradient = ctx.createLinearGradient(x, y, x + fillWidth, y);
+        gradient.addColorStop(0, colors.start);
+        gradient.addColorStop(1, colors.end);
+        ctx.fillStyle = gradient;
+        ctx.shadowColor = colors.glow;
+        ctx.shadowBlur = 18 * pulse;
+        ctx.beginPath();
+        ctx.roundRect(x, y, Math.max(6, fillWidth), barHeight, Math.min(8, barHeight * 0.5));
+        ctx.fill();
+      }
+
+      ctx.shadowBlur = 0;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = '700 12px "Avenir Next Condensed", "Trebuchet MS", sans-serif';
+      ctx.fillStyle = withAlpha(this.palette.textLow, 0.96);
+      ctx.fillText("HULL INTEGRITY", this.width * 0.5, y - 11);
+
+      ctx.textAlign = "right";
+      ctx.fillStyle = colors.end;
+      ctx.fillText(`${Math.round((hull / Math.max(1, maxHull)) * 100)}%`, x + barWidth, y - 11);
     } finally {
       ctx.restore();
     }
@@ -371,10 +652,12 @@ export class Renderer {
     const invincible = Boolean(ship.isInvincible) || (ship.invincibleTimer ?? 0) > 0;
     const blinkAlpha = invincible && Math.floor(this.time / 0.1) % 2 === 1 ? 0.3 : 1;
     const damageFlashActive = (ship.damageFlashTimer ?? 0) > 0;
-    const shipStroke = damageFlashActive ? "#ff7070" : this.palette.cyan;
-    const shipFill = damageFlashActive ? "rgba(255, 96, 96, 0.18)" : "rgba(0, 255, 255, 0.12)";
-    const cockpitFill = damageFlashActive ? "#ffd3d3" : this.palette.cyanSoft;
-    const shipShadow = damageFlashActive ? "rgba(255, 92, 92, 0.9)" : this.palette.cyan;
+    const shipStroke = damageFlashActive ? this.palette.dangerRed : this.palette.primaryCyan;
+    const shipFill = damageFlashActive
+      ? withAlpha(this.palette.dangerRed, 0.18)
+      : withAlpha(this.palette.primaryCyan, 0.14);
+    const cockpitFill = damageFlashActive ? this.palette.textHigh : this.palette.textHigh;
+    const shipShadow = damageFlashActive ? this.palette.dangerRed : this.palette.primaryCyan;
 
     ctx.save();
     try {
@@ -384,8 +667,8 @@ export class Renderer {
 
       if (thrustIntensity > 0) {
         const flameLength = radius * (1.2 + 0.45 * Math.sin(this.time * 34)) * thrustIntensity;
-        ctx.fillStyle = "rgba(255, 136, 68, 0.85)";
-        ctx.shadowColor = this.palette.explosion;
+        ctx.fillStyle = withAlpha(this.palette.accentGold, 0.88);
+        ctx.shadowColor = mixColors(this.palette.accentGold, this.palette.dangerRed, 0.18);
         ctx.shadowBlur = 18;
         ctx.beginPath();
         ctx.moveTo(-radius * 1.05, 0);
@@ -395,7 +678,7 @@ export class Renderer {
         ctx.closePath();
         ctx.fill();
 
-        ctx.fillStyle = "rgba(255, 244, 179, 0.9)";
+        ctx.fillStyle = withAlpha(this.palette.textHigh, 0.92);
         ctx.beginPath();
         ctx.moveTo(-radius * 0.85, 0);
         ctx.lineTo(-radius * 0.25, radius * 0.22);
@@ -436,9 +719,9 @@ export class Renderer {
       try {
         ctx.translate(ship.x ?? this.width * 0.5, ship.y ?? this.height * 0.5);
         ctx.globalAlpha = blinkAlpha;
-        ctx.strokeStyle = `rgba(0, 255, 255, ${0.08 + shieldRatio * 0.18})`;
+        ctx.strokeStyle = withAlpha(this.palette.primaryCyan, 0.08 + shieldRatio * 0.18);
         ctx.lineWidth = 2.4;
-        ctx.shadowColor = this.palette.cyanSoft;
+        ctx.shadowColor = this.palette.primaryCyan;
         ctx.shadowBlur = 16;
         ctx.beginPath();
         ctx.arc(0, 0, radius + 6 + Math.sin(this.time * 4) * 1.5, 0, TAU);
@@ -470,10 +753,10 @@ export class Renderer {
         saved = true;
         ctx.translate(asteroid.x ?? 0, asteroid.y ?? 0);
         ctx.rotate(normalizeRotation(asteroid.rotation) + (shape?.spin ?? 0) * this.time * 0.08);
-        ctx.fillStyle = this.palette.asteroidFill;
+        ctx.fillStyle = withAlpha(this.palette.asteroidFill, 0.32);
         ctx.strokeStyle = this.palette.asteroid;
         ctx.lineWidth = asteroid.size === "small" ? 1.5 : 2.2;
-        ctx.shadowColor = "rgba(125, 156, 199, 0.22)";
+        ctx.shadowColor = withAlpha(this.palette.textLow, 0.24);
         ctx.shadowBlur = 10;
         ctx.beginPath();
 
@@ -499,7 +782,7 @@ export class Renderer {
         const detailC = points[7 % pointCount];
 
         if (detailA && detailB && detailC) {
-          ctx.strokeStyle = "rgba(255, 255, 255, 0.12)";
+          ctx.strokeStyle = withAlpha(this.palette.textHigh, 0.12);
           ctx.lineWidth = 1;
           ctx.beginPath();
           ctx.moveTo((detailA.x ?? 0) * 0.35, (detailA.y ?? 0) * 0.35);
@@ -580,10 +863,10 @@ export class Renderer {
         ctx.translate(crystal.x ?? 0, crystal.y ?? 0);
         ctx.rotate(Math.PI / 4 + this.time * 0.8);
         ctx.globalAlpha = fadeAlpha;
-        ctx.shadowColor = this.palette.gold;
+        ctx.shadowColor = this.palette.accentGold;
         ctx.shadowBlur = profile.glow;
-        ctx.fillStyle = value >= 3 ? "rgba(255, 215, 0, 0.42)" : "rgba(255, 215, 0, 0.32)";
-        ctx.strokeStyle = this.palette.gold;
+        ctx.fillStyle = withAlpha(this.palette.accentGold, value >= 3 ? 0.42 : 0.32);
+        ctx.strokeStyle = this.palette.accentGold;
         ctx.lineWidth = value >= 3 ? 2.2 : 1.8;
         drawDiamond(ctx, size);
         ctx.fill();
@@ -591,14 +874,35 @@ export class Renderer {
 
         if (value >= 3) {
           ctx.globalAlpha = fadeAlpha * 0.55;
-          ctx.strokeStyle = "rgba(255, 235, 168, 0.9)";
+          ctx.strokeStyle = withAlpha(this.palette.textHigh, 0.9);
           ctx.lineWidth = 1.4;
           ctx.beginPath();
           ctx.arc(0, 0, size * 1.55 + Math.sin(this.time * 5 + (crystal.y ?? 0) * 0.015) * 1.4, 0, TAU);
           ctx.stroke();
         }
 
-        ctx.fillStyle = this.palette.goldSoft;
+        const sparkleCycle = (((this.time + (crystal.x ?? 0) * 0.01 + (crystal.y ?? 0) * 0.013) % 1.5) + 1.5) % 1.5;
+        const sparkleRatio = sparkleCycle / 1.5;
+        const sparklePulse = Math.pow(Math.max(0, 1 - Math.abs(sparkleRatio - 0.5) / 0.22), 1.7);
+        if (sparklePulse > 0.01) {
+          const flareLength = size * (1.1 + sparklePulse * 0.9);
+          ctx.save();
+          ctx.rotate(sparkleRatio * TAU);
+          ctx.globalAlpha = fadeAlpha * sparklePulse * 0.92;
+          ctx.strokeStyle = this.palette.textHigh;
+          ctx.lineWidth = value >= 3 ? 1.6 : 1.2;
+          ctx.shadowColor = this.palette.textHigh;
+          ctx.shadowBlur = profile.glow * 0.7;
+          ctx.beginPath();
+          ctx.moveTo(-flareLength, 0);
+          ctx.lineTo(flareLength, 0);
+          ctx.moveTo(0, -flareLength);
+          ctx.lineTo(0, flareLength);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        ctx.fillStyle = this.palette.textHigh;
         ctx.globalAlpha = fadeAlpha * 0.85;
         drawDiamond(ctx, size * 0.42);
         ctx.fill();
@@ -631,17 +935,17 @@ export class Renderer {
         saved = true;
         ctx.translate(bullet.x ?? 0, bullet.y ?? 0);
         ctx.rotate(angle);
-        ctx.strokeStyle = "rgba(0, 255, 255, 0.55)";
+        ctx.strokeStyle = withAlpha(this.palette.primaryCyan, 0.58);
         ctx.lineWidth = radius;
         ctx.lineCap = "round";
-        ctx.shadowColor = this.palette.cyan;
+        ctx.shadowColor = this.palette.primaryCyan;
         ctx.shadowBlur = 16;
         ctx.beginPath();
         ctx.moveTo(-trail, 0);
         ctx.lineTo(0, 0);
         ctx.stroke();
 
-        ctx.fillStyle = this.palette.cyanSoft;
+        ctx.fillStyle = this.palette.textHigh;
         ctx.beginPath();
         ctx.arc(0, 0, radius, 0, TAU);
         ctx.fill();
@@ -655,8 +959,9 @@ export class Renderer {
     }
   }
 
-  drawParticles(particles) {
+  drawParticles(particles, combo = 0) {
     const { ctx } = this;
+    const comboActive = combo >= 3;
 
     for (const particle of particles) {
       let saved = false;
@@ -669,16 +974,27 @@ export class Renderer {
         const lifeRatio = clamp((particle.life ?? maxLife) / maxLife, 0, 1);
         const alpha = clamp((particle.alpha ?? 1) * lifeRatio, 0, 1);
         const size = (particle.size ?? 2.5) * (0.45 + (1 - lifeRatio) * 0.9);
+        let fillColor = particle.color ?? this.palette.primaryCyan;
+        let glowColor = particle.glowColor ?? particle.color ?? this.palette.primaryCyan;
+
+        if (comboActive && particle.comboAccent !== false) {
+          const comboPhase =
+            0.5 +
+            Math.sin(this.time * 18 + (particle.x ?? 0) * 0.05 + (particle.y ?? 0) * 0.05) * 0.5;
+          const blend = 0.18 + comboPhase * 0.34;
+          fillColor = mixColors(fillColor, this.palette.comboMagenta, blend);
+          glowColor = mixColors(glowColor, this.palette.comboMagenta, Math.min(0.85, blend + 0.12));
+        }
 
         ctx.save();
         saved = true;
         ctx.translate(particle.x ?? 0, particle.y ?? 0);
-        ctx.rotate((particle.rotation ?? 0) + this.time * (particle.spin ?? 0));
+        ctx.rotate(particle.rotation ?? 0);
         ctx.globalAlpha = alpha;
-        ctx.shadowColor = particle.glowColor ?? particle.color ?? this.palette.cyan;
+        ctx.shadowColor = glowColor;
         ctx.shadowBlur = particle.glow ?? 12;
-        ctx.fillStyle = particle.color ?? this.palette.cyan;
-        ctx.strokeStyle = particle.color ?? this.palette.cyan;
+        ctx.fillStyle = fillColor;
+        ctx.strokeStyle = fillColor;
         ctx.lineWidth = particle.lineWidth ?? 1.2;
 
         if (particle.shape === "streak") {
@@ -725,8 +1041,8 @@ export class Renderer {
 
     ctx.save();
     try {
-      ctx.fillStyle = "rgba(255, 100, 80, 0.6)";
-      ctx.shadowColor = "rgba(255, 100, 80, 0.4)";
+      ctx.fillStyle = withAlpha(this.palette.dangerRed, 0.72);
+      ctx.shadowColor = withAlpha(this.palette.dangerRed, 0.45);
       ctx.shadowBlur = 12;
 
       for (const asteroid of asteroids) {
@@ -812,10 +1128,10 @@ export class Renderer {
     ctx.save();
     try {
       ctx.translate(this.width * 0.5, this.height * 0.18);
-      ctx.fillStyle = "rgba(4, 11, 27, 0.78)";
-      ctx.strokeStyle = "rgba(0, 255, 255, 0.45)";
+      ctx.fillStyle = withAlpha(this.palette.bgPanel, 0.86);
+      ctx.strokeStyle = withAlpha(this.palette.primaryCyan, 0.5);
       ctx.lineWidth = 2;
-      ctx.shadowColor = this.palette.cyan;
+      ctx.shadowColor = this.palette.primaryCyan;
       ctx.shadowBlur = 18;
       const width = 260;
       const height = 56;
@@ -824,7 +1140,7 @@ export class Renderer {
       ctx.fill();
       ctx.stroke();
       ctx.shadowBlur = 0;
-      ctx.fillStyle = "#d7ffff";
+      ctx.fillStyle = this.palette.textHigh;
       ctx.font = '700 24px "Avenir Next Condensed", "Trebuchet MS", sans-serif';
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
