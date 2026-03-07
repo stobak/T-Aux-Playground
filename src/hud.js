@@ -1,16 +1,193 @@
+const HEADER_FONT_FAMILY = '"Rajdhani", "Avenir Next Condensed", sans-serif';
+const BODY_FONT_FAMILY = '"Inter", system-ui, sans-serif';
+
+const COLORS = Object.freeze({
+  primary: "#00F0FF",
+  secondary: "#1A2B3C",
+  accent: "#FFD700",
+  danger: "#FF3E3E",
+  combo: "#FF00FF",
+  bgVoid: "#020408",
+  bgPanel: "rgba(11, 18, 27, 0.85)",
+  textHigh: "#F0F9FF",
+  textLow: "#6B8BA4",
+});
+
+const COUNTER_DURATION = 0.2;
+const COMBO_BOUNCE_DURATION = 0.3;
+const WAVE_BANNER_DURATION = 2.0;
+const UPGRADE_FLASH_DURATION = 0.1;
+const UPGRADE_SHRINK_DURATION = 0.22;
+
+const UPGRADE_ICONS = Object.freeze({
+  speed_plus: "⚡",
+  shield_plus: "◎",
+  hull_plating: "⬡",
+  fire_rate_plus: "⚔",
+  multi_shot: "✦",
+  magnet: "◈",
+});
+
 function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
 }
 
-function formatScore(score) {
-  return Math.floor(score ?? 0)
-    .toString()
-    .padStart(6, "0");
+function lerp(start, end, t) {
+  return start + (end - start) * t;
+}
+
+function easeOutCubic(t) {
+  return 1 - ((1 - t) ** 3);
+}
+
+function easeInCubic(t) {
+  return t ** 3;
+}
+
+function easeOutBounce(t) {
+  const n1 = 7.5625;
+  const d1 = 2.75;
+
+  if (t < 1 / d1) {
+    return n1 * t * t;
+  }
+
+  if (t < 2 / d1) {
+    const shifted = t - (1.5 / d1);
+    return (n1 * shifted * shifted) + 0.75;
+  }
+
+  if (t < 2.5 / d1) {
+    const shifted = t - (2.25 / d1);
+    return (n1 * shifted * shifted) + 0.9375;
+  }
+
+  const shifted = t - (2.625 / d1);
+  return (n1 * shifted * shifted) + 0.984375;
+}
+
+function formatNumber(value) {
+  return Math.max(0, Math.floor(value ?? 0)).toLocaleString("en-US");
+}
+
+function formatWave(value) {
+  return String(Math.max(0, Math.floor(value ?? 0))).padStart(2, "0");
+}
+
+function toRadians(degrees) {
+  return (degrees * Math.PI) / 180;
 }
 
 function drawPanel(ctx, x, y, width, height, radius = 14) {
   ctx.beginPath();
   ctx.roundRect(x, y, width, height, radius);
+}
+
+function hexToRgb(hexColor) {
+  const hex = String(hexColor ?? "").replace("#", "");
+
+  if (hex.length !== 6) {
+    return { r: 255, g: 255, b: 255 };
+  }
+
+  return {
+    r: Number.parseInt(hex.slice(0, 2), 16),
+    g: Number.parseInt(hex.slice(2, 4), 16),
+    b: Number.parseInt(hex.slice(4, 6), 16),
+  };
+}
+
+function mixHexColor(from, to, amount) {
+  const t = clamp(amount, 0, 1);
+  const start = hexToRgb(from);
+  const end = hexToRgb(to);
+
+  return `rgb(${Math.round(lerp(start.r, end.r, t))}, ${Math.round(lerp(start.g, end.g, t))}, ${Math.round(lerp(start.b, end.b, t))})`;
+}
+
+function rgba(hexColor, alpha) {
+  const { r, g, b } = hexToRgb(hexColor);
+  return `rgba(${r}, ${g}, ${b}, ${clamp(alpha, 0, 1)})`;
+}
+
+function measureSpacedText(ctx, text, spacing = 0) {
+  const value = String(text ?? "");
+
+  if (!value) {
+    return 0;
+  }
+
+  return ctx.measureText(value).width + Math.max(0, value.length - 1) * spacing;
+}
+
+function drawSpacedText(ctx, text, x, y, spacing = 0) {
+  const value = String(text ?? "");
+  const align = ctx.textAlign ?? "left";
+  const width = measureSpacedText(ctx, value, spacing);
+  let cursorX = x;
+
+  if (align === "center") {
+    cursorX -= width * 0.5;
+  } else if (align === "right" || align === "end") {
+    cursorX -= width;
+  }
+
+  for (let index = 0; index < value.length; index += 1) {
+    const character = value[index];
+    ctx.fillText(character, cursorX, y);
+    cursorX += ctx.measureText(character).width + spacing;
+  }
+}
+
+function getUpgradeIcon(upgradeId) {
+  return UPGRADE_ICONS[upgradeId] ?? "✦";
+}
+
+function getComboColor(multiplier) {
+  if (multiplier >= 4) {
+    return COLORS.combo;
+  }
+
+  if (multiplier === 3) {
+    return COLORS.accent;
+  }
+
+  return COLORS.primary;
+}
+
+function getHullGradientStops(ratio) {
+  if (ratio > 0.4) {
+    return ["#00F0FF", mixHexColor("#00F0FF", "#A6FCFF", 0.24)];
+  }
+
+  if (ratio > 0.15) {
+    const amount = clamp((0.4 - ratio) / 0.25, 0, 1);
+    return [mixHexColor("#00F0FF", "#FFD700", amount * 0.4), mixHexColor("#00F0FF", "#FFD700", amount)];
+  }
+
+  const amount = clamp((0.15 - ratio) / 0.15, 0, 1);
+  return [mixHexColor("#FFD700", "#FF3E3E", amount * 0.5), mixHexColor("#FFD700", "#FF3E3E", amount)];
+}
+
+function formatMaxCombo(comboCount) {
+  const chain = Math.max(0, Math.floor(comboCount ?? 0));
+  const multiplier = chain <= 0 ? 1 : Math.min(4, 1 + Math.floor(chain / 3));
+
+  if (chain <= 0) {
+    return "x1 / 0 chain";
+  }
+
+  return `x${multiplier} / ${chain} chain`;
+}
+
+function createTween(initialValue = 0) {
+  return {
+    from: initialValue,
+    to: initialValue,
+    value: initialValue,
+    elapsed: COUNTER_DURATION,
+    duration: COUNTER_DURATION,
+  };
 }
 
 export class HUD {
@@ -23,14 +200,46 @@ export class HUD {
     this.canvas = this.ctx.canvas;
     this.width = options.width ?? this.canvas.width ?? 1024;
     this.height = options.height ?? this.canvas.height ?? 768;
-    this.lastWave = null;
-    this.bannerTimer = 0;
-    this.bannerText = "";
     this.lastFrame = 0;
     this.frameDt = 1 / 60;
     this.time = 0;
-    this.scorePopups = [];
     this.state = {};
+    this.scorePopups = [];
+
+    this.previousScore = 0;
+    this.previousCrystals = 0;
+    this.scoreTween = createTween(0);
+    this.crystalTween = createTween(0);
+
+    this.lastWave = null;
+    this.bannerText = "";
+    this.bannerTimer = 0;
+
+    this.comboState = {
+      multiplier: 1,
+      introElapsed: COMBO_BOUNCE_DURATION,
+    };
+
+    this.previousGameOver = false;
+    this.previousRecordedHighScore = 0;
+    this.gameOverElapsed = 0;
+    this.gameOverSnapshot = null;
+
+    this.lastRawCrystals = 0;
+    this.totalMined = 0;
+
+    this.upgradePhaseActive = false;
+    this.previousUpgradePhase = false;
+    this.lastUpgradeOptions = [];
+    this.lastUpgradeCrystals = 0;
+    this.pendingUpgradeSelectionIndex = null;
+    this.pendingUpgradeSkip = false;
+    this.upgradeExitAnimation = null;
+
+    this.boundInterfaceKey = this.handleInterfaceKey.bind(this);
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("keydown", this.boundInterfaceKey);
+    }
   }
 
   resize(width = this.canvas.width, height = this.canvas.height) {
@@ -38,29 +247,188 @@ export class HUD {
     this.height = height;
   }
 
+  destroy() {
+    if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+      window.removeEventListener("keydown", this.boundInterfaceKey);
+    }
+  }
+
+  handleInterfaceKey(event) {
+    if (!this.upgradePhaseActive || event.repeat) {
+      return;
+    }
+
+    if (event.key === "Enter") {
+      this.pendingUpgradeSelectionIndex = null;
+      this.pendingUpgradeSkip = true;
+      return;
+    }
+
+    const numericKey = Number.parseInt(event.key, 10);
+    if (Number.isInteger(numericKey) && numericKey >= 1 && numericKey <= 3) {
+      this.pendingUpgradeSelectionIndex = numericKey - 1;
+      this.pendingUpgradeSkip = false;
+    }
+  }
+
   update(gameState = {}, dt) {
-    const now = performance.now();
-    const frameDt =
-      typeof dt === "number" && Number.isFinite(dt) && dt > 0
-        ? dt
-        : this.lastFrame
-          ? Math.min((now - this.lastFrame) / 1000, 0.1)
-          : 1 / 60;
+    const now = typeof performance !== "undefined" && typeof performance.now === "function"
+      ? performance.now()
+      : Date.now();
+    const measuredDt = this.lastFrame > 0 ? Math.min((now - this.lastFrame) / 1000, 0.1) : 1 / 60;
+    const frameDt = typeof dt === "number" && Number.isFinite(dt) && dt > 0 && dt < 0.25 ? dt : measuredDt;
 
     this.lastFrame = now;
     this.frameDt = frameDt;
     this.time += frameDt;
     this.state = { ...gameState };
+    this.upgradePhaseActive = Boolean(gameState.upgradePhase);
 
-    if (gameState.wave !== undefined && gameState.wave !== this.lastWave) {
-      this.lastWave = gameState.wave;
-      this.bannerText = `Wave ${gameState.wave}`;
-      this.bannerTimer = 1.6;
-    }
+    this.updateGameOverState(gameState, frameDt);
+    this.updateCounterTween(this.scoreTween, Math.max(0, Math.floor(gameState.score ?? 0)), "score", frameDt);
+    this.updateCounterTween(this.crystalTween, Math.max(0, Math.floor(gameState.crystalsHeld ?? 0)), "crystals", frameDt);
+    this.updateCrystalTotals(gameState);
+    this.updateWaveBanner(gameState, frameDt);
+    this.updateComboState(gameState, frameDt);
+    this.updateUpgradeState(gameState, frameDt);
 
-    this.bannerTimer = Math.max(0, this.bannerTimer - frameDt);
     this.draw(this.state);
     return this.state;
+  }
+
+  updateCounterTween(tween, targetValue, label, dt) {
+    if (targetValue !== tween.to) {
+      if (label === "score") {
+        this.previousScore = tween.to;
+      } else if (label === "crystals") {
+        this.previousCrystals = tween.to;
+      }
+
+      tween.from = tween.value;
+      tween.to = targetValue;
+      tween.elapsed = 0;
+    }
+
+    tween.elapsed = Math.min(tween.duration, tween.elapsed + dt);
+    const progress = tween.duration > 0 ? clamp(tween.elapsed / tween.duration, 0, 1) : 1;
+    tween.value = progress >= 1 ? tween.to : lerp(tween.from, tween.to, easeOutCubic(progress));
+  }
+
+  updateCrystalTotals(gameState) {
+    const rawCrystals = Math.max(0, Math.floor(gameState.crystalsHeld ?? 0));
+
+    if (!gameState.gameOver && rawCrystals > this.lastRawCrystals) {
+      this.totalMined += rawCrystals - this.lastRawCrystals;
+    }
+
+    this.lastRawCrystals = rawCrystals;
+  }
+
+  updateWaveBanner(gameState, dt) {
+    const wave = Math.max(0, Math.floor(gameState.wave ?? 0));
+
+    if (wave === 0) {
+      this.lastWave = 0;
+    } else if (wave !== this.lastWave) {
+      this.lastWave = wave;
+      this.bannerText = `SECTOR [${wave}]`;
+      this.bannerTimer = WAVE_BANNER_DURATION;
+    }
+
+    if (this.bannerTimer > 0) {
+      this.bannerTimer = Math.max(0, this.bannerTimer - dt);
+    }
+  }
+
+  updateComboState(gameState, dt) {
+    const combo = Math.max(0, Math.floor(gameState.combo ?? 0));
+    const multiplier = combo < 3 ? 1 : Math.min(4, 1 + Math.floor(combo / 3));
+
+    if (multiplier >= 2) {
+      if (multiplier !== this.comboState.multiplier) {
+        this.comboState.multiplier = multiplier;
+        this.comboState.introElapsed = 0;
+      } else if (this.comboState.introElapsed < COMBO_BOUNCE_DURATION) {
+        this.comboState.introElapsed = Math.min(COMBO_BOUNCE_DURATION, this.comboState.introElapsed + dt);
+      }
+      return;
+    }
+
+    this.comboState.multiplier = 1;
+    this.comboState.introElapsed = COMBO_BOUNCE_DURATION;
+  }
+
+  updateGameOverState(gameState, dt) {
+    const isGameOver = Boolean(gameState.gameOver);
+
+    if (!isGameOver && this.previousGameOver) {
+      this.totalMined = 0;
+      this.gameOverElapsed = 0;
+      this.gameOverSnapshot = null;
+    }
+
+    if (isGameOver && !this.previousGameOver) {
+      const score = Math.max(0, Math.floor(gameState.score ?? 0));
+      const highScore = Math.max(0, Math.floor(gameState.highScore ?? 0));
+
+      this.gameOverElapsed = 0;
+      this.gameOverSnapshot = {
+        totalMined: this.totalMined,
+        wavesSurvived: Math.max(0, Math.floor((gameState.wave ?? 1) - 1)),
+        maxCombo: formatMaxCombo(gameState.maxCombo ?? 0),
+        finalScore: formatNumber(score),
+        highScore: formatNumber(highScore),
+        isNewHighScore: score > this.previousRecordedHighScore,
+      };
+    } else if (isGameOver) {
+      this.gameOverElapsed += dt;
+    } else {
+      this.previousRecordedHighScore = Math.max(0, Math.floor(gameState.highScore ?? 0));
+    }
+
+    this.previousGameOver = isGameOver;
+  }
+
+  updateUpgradeState(gameState, dt) {
+    const isUpgradePhase = Boolean(gameState.upgradePhase);
+    const upgrades = Array.isArray(gameState.upgrades) ? gameState.upgrades : [];
+
+    if (isUpgradePhase) {
+      if (!this.previousUpgradePhase) {
+        this.pendingUpgradeSelectionIndex = null;
+        this.pendingUpgradeSkip = false;
+      }
+
+      this.lastUpgradeOptions = upgrades.slice();
+      this.lastUpgradeCrystals = Math.max(0, Math.floor(gameState.crystalsHeld ?? 0));
+    } else if (this.previousUpgradePhase) {
+      const selectedIndex = this.pendingUpgradeSkip ? null : this.pendingUpgradeSelectionIndex;
+      const selectedUpgrade = selectedIndex !== null ? this.lastUpgradeOptions[selectedIndex] : null;
+      const spent = Math.max(0, this.lastUpgradeCrystals - Math.max(0, Math.floor(gameState.crystalsHeld ?? 0)));
+      const confirmedSelection = Boolean(selectedUpgrade) && spent >= Math.max(0, Math.floor(selectedUpgrade.cost ?? 0));
+
+      if (confirmedSelection) {
+        this.upgradeExitAnimation = {
+          cards: this.lastUpgradeOptions.slice(),
+          selectedIndex,
+          elapsed: 0,
+          totalDuration: UPGRADE_FLASH_DURATION + UPGRADE_SHRINK_DURATION,
+          crystalsHeld: Math.max(0, Math.floor(gameState.crystalsHeld ?? 0)),
+        };
+      }
+
+      this.pendingUpgradeSelectionIndex = null;
+      this.pendingUpgradeSkip = false;
+    }
+
+    if (this.upgradeExitAnimation) {
+      this.upgradeExitAnimation.elapsed += dt;
+      if (this.upgradeExitAnimation.elapsed >= this.upgradeExitAnimation.totalDuration) {
+        this.upgradeExitAnimation = null;
+      }
+    }
+
+    this.previousUpgradePhase = isUpgradePhase;
   }
 
   draw(gameState = this.state) {
@@ -72,15 +440,15 @@ export class HUD {
     ctx.save();
     try {
       this.safeDraw("top stats", () => this.drawTopStats(gameState));
-      this.safeDraw("shield", () => this.drawShield(gameState));
+      this.safeDraw("hull bar", () => this.drawHullBar(gameState));
       this.safeDraw("combo", () => this.drawComboDisplay(gameState));
       this.safeDraw("score popups", () => this.drawScorePopups());
 
       if (this.bannerTimer > 0 && !gameState.gameOver && !gameState.upgradePhase) {
-        this.safeDraw("wave banner", () => this.drawWaveBanner(this.bannerText, this.bannerTimer));
+        this.safeDraw("wave banner", () => this.drawWaveBanner());
       }
 
-      if (gameState.upgradePhase) {
+      if (gameState.upgradePhase || this.upgradeExitAnimation) {
         this.safeDraw("upgrade screen", () => this.drawUpgradeScreen(gameState));
       }
 
@@ -110,7 +478,7 @@ export class HUD {
     }
   }
 
-  addScorePopup(x, y, text, color = "#ffe08a") {
+  addScorePopup(x, y, text, color = COLORS.accent) {
     this.scorePopups.push({
       x: Number.isFinite(x) ? x : 0,
       y: Number.isFinite(y) ? y : 0,
@@ -122,95 +490,125 @@ export class HUD {
 
   drawTopStats(gameState) {
     const ctx = this.ctx;
-    const score = formatScore(gameState.score);
-    const crystalsHeld = gameState.crystalsHeld ?? 0;
-    const wave = gameState.wave ?? 1;
+    const crystalsHeld = formatNumber(this.crystalTween.value);
+    const score = formatNumber(this.scoreTween.value);
+    const wave = Math.max(1, Math.floor(gameState.wave ?? 1));
+    const leftX = 24;
+    const topY = 18;
+    const leftWidth = 244;
+    const leftHeight = 88;
+    const rightWidth = 228;
+    const rightHeight = 74;
+    const rightX = this.width - rightWidth - 24;
 
     ctx.save();
     try {
-      ctx.font = '700 14px "Avenir Next Condensed", "Trebuchet MS", sans-serif';
+      ctx.fillStyle = COLORS.bgPanel;
+      ctx.strokeStyle = rgba(COLORS.primary, 0.26);
+      ctx.lineWidth = 1.2;
+      drawPanel(ctx, leftX, topY, leftWidth, leftHeight, 18);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = rgba(COLORS.accent, 0.16);
+      ctx.fillRect(leftX + 14, topY + 15, 2, leftHeight - 30);
+
       ctx.textBaseline = "top";
-      ctx.fillStyle = "rgba(9, 15, 30, 0.8)";
-      ctx.strokeStyle = "rgba(0, 255, 255, 0.2)";
-      ctx.lineWidth = 1.5;
-
-      drawPanel(ctx, 24, 20, 212, 88, 16);
-      ctx.fill();
-      ctx.stroke();
-
-      drawPanel(ctx, this.width - 212 - 24, 20, 212, 88, 16);
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.fillStyle = "rgba(155, 204, 255, 0.82)";
-      ctx.fillText("SCORE", 40, 34);
-      ctx.fillText("CRYSTALS", 40, 72);
-      ctx.textAlign = "right";
-      ctx.fillText("WAVE", this.width - 40, 34);
-      ctx.fillText("HULL STATUS", this.width - 40, 72);
-
-      ctx.fillStyle = "#d8ffff";
-      ctx.font = '700 26px "Avenir Next Condensed", "Trebuchet MS", sans-serif';
       ctx.textAlign = "left";
-      ctx.fillText(score, 40, 48);
-      ctx.fillStyle = "#ffe08a";
-      ctx.fillText(`${crystalsHeld}`, 40, 86);
+      ctx.fillStyle = COLORS.accent;
+      ctx.font = `700 32px ${HEADER_FONT_FAMILY}`;
+      ctx.fillText("◊", leftX + 24, topY + 18);
+      ctx.font = `700 28px ${HEADER_FONT_FAMILY}`;
+      ctx.fillText(crystalsHeld, leftX + 54, topY + 19);
 
+      ctx.fillStyle = COLORS.textLow;
+      ctx.font = `500 14px ${BODY_FONT_FAMILY}`;
+      ctx.fillText("SCORE", leftX + 24, topY + 54);
+      ctx.font = `500 18px ${BODY_FONT_FAMILY}`;
+      ctx.fillText(score, leftX + 24, topY + 68);
+
+      ctx.fillStyle = COLORS.bgPanel;
+      ctx.strokeStyle = rgba(COLORS.primary, 0.3);
+      drawPanel(ctx, rightX, topY, rightWidth, rightHeight, 18);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = COLORS.textLow;
+      ctx.font = `500 14px ${BODY_FONT_FAMILY}`;
       ctx.textAlign = "right";
-      ctx.fillStyle = "#d8ffff";
-      ctx.fillText(`${wave}`, this.width - 40, 48);
+      drawSpacedText(ctx, "FLIGHT DECK", rightX + rightWidth - 22, topY + 14, 0.9);
 
-      const shield = gameState.shield ?? 0;
-      const maxShield = gameState.maxShield ?? 100;
-      const status = shield <= 0 ? "BREACHED" : shield / Math.max(1, maxShield) < 0.3 ? "CRITICAL" : "STABLE";
-      ctx.fillStyle = shield <= 0 ? "#ff8f7a" : shield / Math.max(1, maxShield) < 0.3 ? "#ffd166" : "#9ef9ff";
-      ctx.fillText(status, this.width - 40, 86);
+      ctx.fillStyle = COLORS.textHigh;
+      ctx.font = `700 24px ${HEADER_FONT_FAMILY}`;
+      drawSpacedText(ctx, `SECTOR [${formatWave(wave)}]`, rightX + rightWidth - 22, topY + 38, 1.6);
+
+      ctx.strokeStyle = rgba(COLORS.primary, 0.4);
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(rightX + 22, topY + rightHeight - 16);
+      ctx.lineTo(rightX + rightWidth - 22, topY + rightHeight - 16);
+      ctx.stroke();
     } finally {
       ctx.restore();
     }
   }
 
-  drawShield(gameState) {
+  drawHullBar(gameState) {
     const ctx = this.ctx;
-    const maxShield = Math.max(1, gameState.maxShield ?? 100);
-    const shield = clamp(gameState.shield ?? 0, 0, maxShield);
+    const maxShield = Math.max(1, Math.floor(gameState.maxShield ?? 100));
+    const shield = clamp(Math.floor(gameState.shield ?? 0), 0, maxShield);
     const ratio = shield / maxShield;
-    const width = 320;
-    const height = 18;
+    const width = 240;
+    const height = 16;
+    const panelWidth = width + 40;
+    const panelHeight = 62;
     const x = this.width * 0.5 - width * 0.5;
-    const y = 34;
+    const panelX = this.width * 0.5 - panelWidth * 0.5;
+    const y = this.height - 56;
+    const panelY = y - 26;
+    const fillWidth = Math.max(0, width * ratio);
+    const [startColor, endColor] = getHullGradientStops(ratio);
 
     ctx.save();
     try {
-      ctx.fillStyle = "rgba(9, 15, 30, 0.86)";
-      ctx.strokeStyle = "rgba(0, 255, 255, 0.22)";
-      ctx.lineWidth = 1.6;
-      drawPanel(ctx, x - 18, y - 18, width + 36, 52, 18);
+      ctx.fillStyle = COLORS.bgPanel;
+      ctx.strokeStyle = rgba(COLORS.primary, 0.22);
+      ctx.lineWidth = 1.2;
+      drawPanel(ctx, panelX, panelY, panelWidth, panelHeight, 18);
       ctx.fill();
       ctx.stroke();
 
-      ctx.fillStyle = "rgba(255, 255, 255, 0.08)";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      ctx.fillStyle = COLORS.textLow;
+      ctx.font = `700 14px ${HEADER_FONT_FAMILY}`;
+      drawSpacedText(ctx, "HULL INTEGRITY", this.width * 0.5, panelY + 12, 1.2);
+
+      ctx.fillStyle = rgba(COLORS.textHigh, 0.1);
       drawPanel(ctx, x, y, width, height, 9);
       ctx.fill();
 
-      const fillWidth = Math.max(0, width * ratio);
       if (fillWidth > 0) {
-        const gradient = ctx.createLinearGradient(x, y, x + width, y);
-        gradient.addColorStop(0, "#3cf7ff");
-        gradient.addColorStop(1, ratio < 0.35 ? "#ffd166" : "#00ffff");
+        const gradient = ctx.createLinearGradient(x, y, x + fillWidth, y);
+        gradient.addColorStop(0, startColor);
+        gradient.addColorStop(1, endColor);
         ctx.fillStyle = gradient;
-        ctx.shadowColor = ratio < 0.35 ? "#ffd166" : "#00ffff";
+        ctx.shadowColor = endColor;
         ctx.shadowBlur = 18;
         drawPanel(ctx, x, y, fillWidth, height, 9);
         ctx.fill();
       }
 
       ctx.shadowBlur = 0;
-      ctx.font = '700 13px "Avenir Next Condensed", "Trebuchet MS", sans-serif';
-      ctx.fillStyle = "rgba(155, 204, 255, 0.8)";
-      ctx.textAlign = "center";
+      ctx.strokeStyle = rgba(COLORS.textHigh, 0.12);
+      ctx.lineWidth = 1;
+      drawPanel(ctx, x, y, width, height, 9);
+      ctx.stroke();
+
+      ctx.fillStyle = ratio < 0.15 ? COLORS.danger : COLORS.textHigh;
+      ctx.font = `500 13px ${BODY_FONT_FAMILY}`;
       ctx.textBaseline = "alphabetic";
-      ctx.fillText(`SHIELD ${Math.round(shield)} / ${Math.round(maxShield)}`, this.width * 0.5, y - 6);
+      ctx.fillText(`${Math.round(ratio * 100)}%`, this.width * 0.5, panelY + panelHeight - 10);
     } finally {
       ctx.restore();
     }
@@ -218,70 +616,77 @@ export class HUD {
 
   drawComboDisplay(gameState) {
     const ctx = this.ctx;
-    const combo = Math.max(0, gameState.combo ?? 0);
-    if (combo < 3) {
-      return;
-    }
-
-    const multiplier = Math.min(4, 1 + Math.floor(combo / 3));
-    if (multiplier < 2) {
-      return;
-    }
-
     const comboTimer = Math.max(0, gameState.comboTimer ?? 0);
-    const fade = comboTimer < 0.5 ? clamp(comboTimer / 0.5, 0, 1) : 1;
-    if (fade <= 0) {
+    const multiplier = this.comboState.multiplier;
+
+    if (multiplier < 2 || comboTimer <= 0) {
       return;
     }
 
-    const color =
-      multiplier >= 4 ? "#ff6b5d" : multiplier === 3 ? "#ffd700" : "#67f4ff";
-    const pulse = 1 + Math.sin(this.time * 9) * 0.08;
-    const x = this.width * 0.24;
+    const introT = clamp(this.comboState.introElapsed / COMBO_BOUNCE_DURATION, 0, 1);
+    const bounce = easeOutBounce(introT);
+    const scale = 1 + (1 - bounce);
+    const alpha = comboTimer < 0.35 ? clamp(comboTimer / 0.35, 0, 1) : 1;
+    const color = getComboColor(multiplier);
+    const x = this.width * 0.78;
     const y = this.height * 0.46;
 
     ctx.save();
     try {
       ctx.translate(x, y);
-      ctx.scale(pulse, pulse);
-      ctx.globalAlpha = fade;
+      ctx.scale(scale, scale);
+      ctx.globalAlpha = alpha;
       ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
+      ctx.textBaseline = "alphabetic";
+
+      ctx.fillStyle = COLORS.textLow;
+      ctx.font = `600 14px ${BODY_FONT_FAMILY}`;
+      drawSpacedText(ctx, "CHAIN MULTIPLIER", 0, -18, 0.8);
+
       ctx.fillStyle = color;
       ctx.shadowColor = color;
-      ctx.shadowBlur = multiplier >= 4 ? 28 : 22;
-      ctx.font = '700 34px "Avenir Next Condensed", "Trebuchet MS", sans-serif';
-      ctx.fillText(`x${multiplier} COMBO`, 0, 0);
+      ctx.shadowBlur = 24;
+      ctx.font = `700 52px ${HEADER_FONT_FAMILY}`;
+      ctx.fillText(`x${multiplier}`, 0, 20);
     } finally {
       ctx.restore();
     }
   }
 
-  drawWaveBanner(text, timer) {
+  drawWaveBanner() {
     const ctx = this.ctx;
-    const alpha = clamp(timer / 1.6, 0, 1);
-    const width = 240;
-    const height = 52;
+    const elapsed = WAVE_BANNER_DURATION - this.bannerTimer;
+    const fadeIn = clamp(elapsed / 0.2, 0, 1);
+    const fadeOut = this.bannerTimer < 0.4 ? clamp(this.bannerTimer / 0.4, 0, 1) : 1;
+    const alpha = Math.min(fadeIn, fadeOut);
+    const width = 420;
+    const height = 96;
     const x = this.width * 0.5 - width * 0.5;
-    const y = 106;
+    const y = this.height * 0.5 - height * 0.5;
+    const rise = (1 - easeOutCubic(clamp(elapsed / 0.28, 0, 1))) * 18;
 
     ctx.save();
     try {
       ctx.globalAlpha = alpha;
-      ctx.fillStyle = "rgba(5, 12, 24, 0.84)";
-      ctx.strokeStyle = "rgba(0, 255, 255, 0.32)";
-      ctx.lineWidth = 1.8;
-      ctx.shadowColor = "#00ffff";
-      ctx.shadowBlur = 18;
-      drawPanel(ctx, x, y, width, height, 16);
+      ctx.fillStyle = "rgba(2, 4, 8, 0.9)";
+      ctx.strokeStyle = rgba(COLORS.primary, 0.42);
+      ctx.lineWidth = 1.4;
+      ctx.shadowColor = COLORS.primary;
+      ctx.shadowBlur = 22;
+      drawPanel(ctx, x, y + rise, width, height, 20);
       ctx.fill();
       ctx.stroke();
+
       ctx.shadowBlur = 0;
-      ctx.fillStyle = "#d8ffff";
-      ctx.font = '700 24px "Avenir Next Condensed", "Trebuchet MS", sans-serif';
       ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(text, this.width * 0.5, y + height * 0.5 + 1);
+      ctx.textBaseline = "top";
+      ctx.fillStyle = COLORS.textLow;
+      ctx.font = `500 14px ${BODY_FONT_FAMILY}`;
+      drawSpacedText(ctx, "FLIGHT CORRIDOR CLEARED", this.width * 0.5, y + 18 + rise, 1);
+
+      ctx.fillStyle = COLORS.textHigh;
+      ctx.font = `700 44px ${HEADER_FONT_FAMILY}`;
+      drawSpacedText(ctx, this.bannerText, this.width * 0.5, y + 36 + rise, 2.2);
     } finally {
       ctx.restore();
     }
@@ -294,7 +699,7 @@ export class HUD {
     for (let index = this.scorePopups.length - 1; index >= 0; index -= 1) {
       const popup = this.scorePopups[index];
       popup.timer = Math.max(0, popup.timer - dt);
-      popup.y -= 40 * dt;
+      popup.y -= 44 * dt;
 
       if (popup.timer <= 0) {
         this.scorePopups.splice(index, 1);
@@ -304,12 +709,12 @@ export class HUD {
       ctx.save();
       try {
         ctx.globalAlpha = clamp(popup.timer / 0.8, 0, 1);
-        ctx.fillStyle = popup.color ?? "#ffe08a";
-        ctx.font = '700 22px "Avenir Next Condensed", "Trebuchet MS", sans-serif';
+        ctx.fillStyle = popup.color ?? COLORS.accent;
+        ctx.font = `700 24px ${HEADER_FONT_FAMILY}`;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.shadowColor = popup.color ?? "#ffe08a";
-        ctx.shadowBlur = 18;
+        ctx.shadowColor = popup.color ?? COLORS.accent;
+        ctx.shadowBlur = 16;
         ctx.fillText(popup.text, popup.x, popup.y);
       } finally {
         ctx.restore();
@@ -319,64 +724,150 @@ export class HUD {
 
   drawUpgradeScreen(gameState) {
     const ctx = this.ctx;
-    const upgrades = Array.isArray(gameState.upgrades) ? gameState.upgrades : [];
+    const animation = this.upgradeExitAnimation;
+    const upgrades = animation?.cards ?? (Array.isArray(gameState.upgrades) ? gameState.upgrades : []);
+    const crystalsHeld = animation?.crystalsHeld ?? Math.max(0, Math.floor(gameState.crystalsHeld ?? 0));
+    const cardWidth = 232;
+    const cardHeight = 312;
+    const gap = 28;
+    const totalWidth = upgrades.length * cardWidth + Math.max(0, upgrades.length - 1) * gap;
+    const startX = this.width * 0.5 - totalWidth * 0.5;
+    const y = 176;
 
     ctx.save();
     try {
-      ctx.fillStyle = "rgba(3, 8, 18, 0.82)";
+      ctx.fillStyle = "rgba(2, 4, 8, 0.88)";
       ctx.fillRect(0, 0, this.width, this.height);
 
       ctx.textAlign = "center";
-      ctx.fillStyle = "#d8ffff";
-      ctx.font = '700 42px "Avenir Next Condensed", "Trebuchet MS", sans-serif';
-      ctx.fillText("Upgrade Hangar", this.width * 0.5, 118);
+      ctx.textBaseline = "top";
+      ctx.fillStyle = COLORS.textHigh;
+      ctx.font = `700 28px ${HEADER_FONT_FAMILY}`;
+      drawSpacedText(ctx, "INDUSTRIAL RETROFIT", this.width * 0.5, 66, 2);
 
-      ctx.fillStyle = "rgba(180, 219, 255, 0.86)";
-      ctx.font = '600 18px "Avenir Next", "Trebuchet MS", sans-serif';
-      ctx.fillText(
-        "Spend crystals between waves. Press 1, 2, or 3 to buy, or Enter to skip.",
-        this.width * 0.5,
-        152
-      );
-
-      const cardWidth = 280;
-      const cardHeight = 260;
-      const gap = 22;
-      const totalWidth = cardWidth * Math.max(1, upgrades.length) + gap * Math.max(0, upgrades.length - 1);
-      const startX = this.width * 0.5 - totalWidth * 0.5;
-      const y = 220;
+      ctx.fillStyle = COLORS.textLow;
+      ctx.font = `500 16px ${BODY_FONT_FAMILY}`;
+      ctx.fillText("Press 1, 2, or 3 to retrofit. Press Enter to continue without changes.", this.width * 0.5, 106);
 
       upgrades.forEach((upgrade, index) => {
-        const x = startX + index * (cardWidth + gap);
-        const affordable = (gameState.crystalsHeld ?? 0) >= (upgrade.cost ?? 0);
-        ctx.fillStyle = affordable ? "rgba(7, 22, 42, 0.92)" : "rgba(22, 18, 14, 0.92)";
-        ctx.strokeStyle = affordable ? "rgba(0, 255, 255, 0.42)" : "rgba(255, 196, 117, 0.24)";
-        ctx.lineWidth = 2;
-        ctx.shadowColor = affordable ? "rgba(0, 255, 255, 0.22)" : "rgba(255, 209, 102, 0.12)";
-        ctx.shadowBlur = 24;
-        drawPanel(ctx, x, y, cardWidth, cardHeight, 24);
-        ctx.fill();
-        ctx.stroke();
-
-        ctx.shadowBlur = 0;
-        ctx.fillStyle = affordable ? "#9ef9ff" : "#ffd7a1";
-        ctx.font = '700 18px "Avenir Next Condensed", "Trebuchet MS", sans-serif';
-        ctx.textAlign = "left";
-        ctx.fillText(`${index + 1}. ${upgrade.name ?? "Upgrade"}`, x + 22, y + 28);
-
-        ctx.fillStyle = "#d8ffff";
-        ctx.font = '700 30px "Avenir Next Condensed", "Trebuchet MS", sans-serif';
-        ctx.fillText(`${upgrade.cost ?? 0} crystals`, x + 22, y + 72);
-
-        ctx.fillStyle = "rgba(210, 230, 255, 0.86)";
-        ctx.font = '500 17px "Avenir Next", "Trebuchet MS", sans-serif';
-        this.drawWrappedText(upgrade.description ?? "No description provided.", x + 22, y + 114, cardWidth - 44, 26);
+        const affordable = crystalsHeld >= Math.max(0, Math.floor(upgrade.cost ?? 0));
+        const isSelected = Boolean(animation) && index === animation.selectedIndex;
+        this.drawUpgradeCard({
+          x: startX + index * (cardWidth + gap),
+          y,
+          width: cardWidth,
+          height: cardHeight,
+          upgrade,
+          index,
+          affordable,
+          isSelected,
+          animation,
+        });
       });
 
+      ctx.fillStyle = COLORS.accent;
+      ctx.font = `700 20px ${HEADER_FONT_FAMILY}`;
+      ctx.fillText(`BANKED ◊ ${formatNumber(crystalsHeld)}`, this.width * 0.5, this.height - 84);
+    } finally {
+      ctx.restore();
+    }
+  }
+
+  drawUpgradeCard({ x, y, width, height, upgrade, index, affordable, isSelected, animation }) {
+    const ctx = this.ctx;
+    const icon = getUpgradeIcon(upgrade.id);
+    const flashProgress = animation && isSelected
+      ? clamp(animation.elapsed / UPGRADE_FLASH_DURATION, 0, 1)
+      : 1;
+    const shrinkProgress = animation && isSelected
+      ? clamp((animation.elapsed - UPGRADE_FLASH_DURATION) / UPGRADE_SHRINK_DURATION, 0, 1)
+      : 0;
+    const scale = animation && isSelected
+      ? (animation.elapsed <= UPGRADE_FLASH_DURATION ? 1 : Math.max(0, 1 - easeInCubic(shrinkProgress)))
+      : 1;
+
+    ctx.save();
+    try {
+      ctx.translate(x + width * 0.5, y + height * 0.5);
+      ctx.scale(scale, scale);
+      ctx.translate(-(x + width * 0.5), -(y + height * 0.5));
+
+      if (!affordable && "filter" in ctx) {
+        ctx.filter = "saturate(0.4)";
+      }
+
+      ctx.globalAlpha = affordable ? 1 : 0.82;
+      ctx.fillStyle = affordable ? "rgba(12, 20, 30, 0.96)" : "rgba(20, 16, 16, 0.9)";
+      ctx.strokeStyle = affordable ? rgba(COLORS.primary, 0.42) : rgba(COLORS.textLow, 0.34);
+      ctx.lineWidth = 1.6;
+      ctx.shadowColor = affordable ? rgba(COLORS.primary, 0.28) : rgba(COLORS.danger, 0.12);
+      ctx.shadowBlur = affordable ? 22 : 12;
+      drawPanel(ctx, x, y, width, height, 22);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = rgba(COLORS.primary, 0.16);
+      ctx.fillRect(x + 18, y + 72, width - 36, 1);
+
       ctx.textAlign = "center";
-      ctx.fillStyle = "#ffe08a";
-      ctx.font = '700 20px "Avenir Next Condensed", "Trebuchet MS", sans-serif';
-      ctx.fillText(`Banked crystals: ${gameState.crystalsHeld ?? 0}`, this.width * 0.5, this.height - 82);
+      ctx.textBaseline = "top";
+      ctx.fillStyle = affordable ? COLORS.textHigh : rgba(COLORS.textHigh, 0.9);
+      ctx.font = `700 54px ${HEADER_FONT_FAMILY}`;
+      ctx.fillText(icon, x + width * 0.5, y + 28);
+
+      ctx.font = `700 22px ${HEADER_FONT_FAMILY}`;
+      drawSpacedText(ctx, upgrade.name ?? "UPGRADE", x + width * 0.5, y + 92, 1.2);
+
+      ctx.fillStyle = COLORS.textLow;
+      ctx.font = `500 15px ${BODY_FONT_FAMILY}`;
+      ctx.textAlign = "left";
+      this.drawWrappedText(upgrade.description ?? "", x + 26, y + 134, width - 52, 22);
+
+      ctx.textAlign = "center";
+      ctx.fillStyle = COLORS.accent;
+      ctx.font = `700 34px ${HEADER_FONT_FAMILY}`;
+      ctx.fillText(`${Math.max(0, Math.floor(upgrade.cost ?? 0))}`, x + width * 0.5, y + height - 94);
+      ctx.font = `600 13px ${BODY_FONT_FAMILY}`;
+      ctx.fillText("CRYSTALS", x + width * 0.5, y + height - 56);
+
+      ctx.fillStyle = rgba(COLORS.textHigh, 0.14);
+      drawPanel(ctx, x + width * 0.5 - 26, y + height - 42, 52, 24, 12);
+      ctx.fill();
+
+      ctx.fillStyle = COLORS.textHigh;
+      ctx.font = `700 14px ${HEADER_FONT_FAMILY}`;
+      ctx.fillText(`${index + 1}`, x + width * 0.5, y + height - 39);
+
+      if (!affordable) {
+        this.drawDiagonalSash(x, y, width, height, "CREDITS INSUFFICIENT");
+      }
+
+      if (animation && isSelected && flashProgress < 1) {
+        ctx.globalAlpha = 1 - flashProgress;
+        ctx.fillStyle = "rgba(255, 255, 255, 0.92)";
+        drawPanel(ctx, x, y, width, height, 22);
+        ctx.fill();
+      }
+    } finally {
+      ctx.restore();
+    }
+  }
+
+  drawDiagonalSash(x, y, width, height, text) {
+    const ctx = this.ctx;
+
+    ctx.save();
+    try {
+      ctx.translate(x + width * 0.5, y + height * 0.5);
+      ctx.rotate(toRadians(-27));
+      ctx.fillStyle = rgba(COLORS.danger, 0.92);
+      ctx.fillRect(-(width * 0.5) - 12, -14, width + 24, 28);
+      ctx.fillStyle = COLORS.textHigh;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = `700 14px ${HEADER_FONT_FAMILY}`;
+      drawSpacedText(ctx, text, 0, 1, 0.8);
     } finally {
       ctx.restore();
     }
@@ -384,7 +875,7 @@ export class HUD {
 
   drawWrappedText(text, x, y, maxWidth, lineHeight) {
     const ctx = this.ctx;
-    const words = String(text).split(/\s+/);
+    const words = String(text ?? "").split(/\s+/).filter(Boolean);
     let line = "";
     let lineIndex = 0;
 
@@ -406,38 +897,130 @@ export class HUD {
 
   drawGameOver(gameState) {
     const ctx = this.ctx;
-    const score = formatScore(gameState.score);
-    const highScore = formatScore(gameState.highScore);
-    const isNewHighScore = (gameState.score ?? 0) === (gameState.highScore ?? 0) && (gameState.highScore ?? 0) > 0;
+    const snapshot = this.gameOverSnapshot ?? {
+      totalMined: this.totalMined,
+      wavesSurvived: Math.max(0, Math.floor((gameState.wave ?? 1) - 1)),
+      maxCombo: formatMaxCombo(gameState.maxCombo ?? 0),
+      finalScore: formatNumber(gameState.score ?? 0),
+      highScore: formatNumber(gameState.highScore ?? 0),
+      isNewHighScore: false,
+    };
+    const titleAlpha = easeOutCubic(clamp(this.gameOverElapsed / 0.2, 0, 1));
+    const lines = [
+      { label: "TOTAL MINED", value: `${formatNumber(snapshot.totalMined)} ◊` },
+      { label: "WAVES SURVIVED", value: `${snapshot.wavesSurvived}` },
+      { label: "MAX COMBO", value: snapshot.maxCombo },
+      { label: "FINAL SCORE", value: snapshot.finalScore },
+    ];
 
     ctx.save();
     try {
-      ctx.fillStyle = "rgba(4, 7, 12, 0.82)";
+      ctx.fillStyle = "rgba(0, 0, 0, 0.95)";
       ctx.fillRect(0, 0, this.width, this.height);
 
-      ctx.textAlign = "center";
-      ctx.fillStyle = "#ff9c88";
-      ctx.font = '700 56px "Avenir Next Condensed", "Trebuchet MS", sans-serif';
-      ctx.fillText("Hull Breach", this.width * 0.5, this.height * 0.38);
+      ctx.strokeStyle = rgba(COLORS.danger, 0.14);
+      ctx.lineWidth = 1;
+      drawPanel(ctx, this.width * 0.5 - 260, 120, 520, 468, 28);
+      ctx.stroke();
 
-      ctx.fillStyle = "#d8ffff";
-      ctx.font = '700 24px "Avenir Next Condensed", "Trebuchet MS", sans-serif';
-      ctx.fillText(`Final score: ${score}`, this.width * 0.5, this.height * 0.47);
-      ctx.fillText(`HIGH SCORE: ${highScore}`, this.width * 0.5, this.height * 0.52);
-      ctx.fillText(`Crystals mined: ${gameState.crystalsHeld ?? 0}`, this.width * 0.5, this.height * 0.57);
+      this.drawGlitchTitle("CONTRACT TERMINATED", this.width * 0.5, 174, titleAlpha);
 
-      if (isNewHighScore) {
-        ctx.fillStyle = "#ffd700";
-        ctx.shadowColor = "#ffd700";
-        ctx.shadowBlur = 18;
-        ctx.font = '700 22px "Avenir Next Condensed", "Trebuchet MS", sans-serif';
-        ctx.fillText("NEW HIGH SCORE!", this.width * 0.5, this.height * 0.62);
-        ctx.shadowBlur = 0;
+      lines.forEach((line, index) => {
+        this.drawGameOverStatLine(line.label, line.value, this.width * 0.5, 264 + index * 72, index * 0.15);
+      });
+
+      if (snapshot.isNewHighScore) {
+        const highScoreDelay = lines.length * 0.15 + 0.08;
+        const highScoreElapsed = this.gameOverElapsed - highScoreDelay;
+        if (highScoreElapsed > 0) {
+          const alpha = clamp(highScoreElapsed / 0.2, 0, 1);
+          ctx.globalAlpha = alpha;
+          ctx.fillStyle = COLORS.accent;
+          ctx.shadowColor = COLORS.accent;
+          ctx.shadowBlur = 22;
+          ctx.font = `700 26px ${HEADER_FONT_FAMILY}`;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "top";
+          drawSpacedText(ctx, "NEW CONTRACT RECORD", this.width * 0.5, 566, 1.8);
+          ctx.shadowBlur = 0;
+        }
       }
 
-      ctx.fillStyle = "rgba(180, 219, 255, 0.84)";
-      ctx.font = '500 18px "Avenir Next", "Trebuchet MS", sans-serif';
-      ctx.fillText("Press Enter to restart", this.width * 0.5, this.height * 0.68);
+      const ctaPulse = 0.55 + ((Math.sin(this.time * 5.4) + 1) * 0.225);
+      const ctaWidth = 260;
+      const ctaHeight = 56;
+      const ctaX = this.width * 0.5 - ctaWidth * 0.5;
+      const ctaY = this.height - 124;
+      ctx.fillStyle = rgba(COLORS.primary, 0.12 + ctaPulse * 0.12);
+      ctx.strokeStyle = rgba(COLORS.primary, 0.56 + ctaPulse * 0.2);
+      ctx.lineWidth = 1.4;
+      ctx.shadowColor = COLORS.primary;
+      ctx.shadowBlur = 20 * ctaPulse;
+      drawPanel(ctx, ctaX, ctaY, ctaWidth, ctaHeight, 18);
+      ctx.fill();
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = COLORS.textHigh;
+      ctx.font = `700 24px ${HEADER_FONT_FAMILY}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      drawSpacedText(ctx, "RE-INITIALIZE", this.width * 0.5, ctaY + ctaHeight * 0.5 + 1, 1.6);
+    } finally {
+      ctx.restore();
+    }
+  }
+
+  drawGlitchTitle(text, x, y, alpha) {
+    const ctx = this.ctx;
+    const glitch = Math.sin(this.time * 18) * 2;
+
+    ctx.save();
+    try {
+      ctx.globalAlpha = alpha * 0.26;
+      ctx.fillStyle = COLORS.primary;
+      ctx.font = `700 72px ${HEADER_FONT_FAMILY}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      drawSpacedText(ctx, text, x + glitch + 2, y + 2, 2.6);
+
+      ctx.globalAlpha = alpha * 0.18;
+      ctx.fillStyle = rgba(COLORS.textHigh, 0.8);
+      drawSpacedText(ctx, text, x - glitch - 2, y - 1, 2.6);
+
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = COLORS.danger;
+      ctx.shadowColor = COLORS.danger;
+      ctx.shadowBlur = 18;
+      drawSpacedText(ctx, text, x, y, 2.6);
+    } finally {
+      ctx.restore();
+    }
+  }
+
+  drawGameOverStatLine(label, value, x, y, delay) {
+    const ctx = this.ctx;
+    const elapsed = this.gameOverElapsed - delay;
+
+    if (elapsed <= 0) {
+      return;
+    }
+
+    const progress = clamp(elapsed / 0.22, 0, 1);
+    const eased = easeOutCubic(progress);
+    const yOffset = (1 - eased) * 18;
+
+    ctx.save();
+    try {
+      ctx.globalAlpha = eased;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "top";
+      ctx.fillStyle = COLORS.textLow;
+      ctx.font = `500 14px ${BODY_FONT_FAMILY}`;
+      drawSpacedText(ctx, label, x, y + yOffset, 1.2);
+
+      ctx.fillStyle = COLORS.textHigh;
+      ctx.font = `700 28px ${HEADER_FONT_FAMILY}`;
+      ctx.fillText(value, x, y + 18 + yOffset);
     } finally {
       ctx.restore();
     }
@@ -445,24 +1028,25 @@ export class HUD {
 
   drawMutedBadge() {
     const ctx = this.ctx;
-    const width = 110;
-    const height = 36;
+    const width = 122;
+    const height = 34;
     const x = this.width - width - 24;
-    const y = this.height - height - 24;
+    const y = this.height - height - 22;
 
     ctx.save();
     try {
-      ctx.fillStyle = "rgba(10, 15, 26, 0.84)";
-      ctx.strokeStyle = "rgba(255, 215, 0, 0.35)";
-      ctx.lineWidth = 1.4;
-      drawPanel(ctx, x, y, width, height, 12);
+      ctx.fillStyle = "rgba(2, 4, 8, 0.84)";
+      ctx.strokeStyle = rgba(COLORS.accent, 0.28);
+      ctx.lineWidth = 1.2;
+      drawPanel(ctx, x, y, width, height, 14);
       ctx.fill();
       ctx.stroke();
-      ctx.fillStyle = "#ffe08a";
-      ctx.font = '700 14px "Avenir Next Condensed", "Trebuchet MS", sans-serif';
+
+      ctx.fillStyle = COLORS.accent;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText("MUTED [M]", x + width * 0.5, y + height * 0.5 + 1);
+      ctx.font = `700 14px ${HEADER_FONT_FAMILY}`;
+      drawSpacedText(ctx, "MUTED [M]", x + width * 0.5, y + height * 0.5 + 1, 0.8);
     } finally {
       ctx.restore();
     }
