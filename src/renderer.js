@@ -1532,11 +1532,18 @@ class Renderer {
     debug.drawCalls = 0;
     debug.glErrors = this._glErrors;
 
-    this.safeGL("frame", () => {
-      this.renderScenePass(state);
-      this.renderBloomPass();
-      this.renderPostPass();
-    });
+    // Diagnostic: check GL errors after each pass
+    const gl = this.gl;
+    gl.getError(); // flush stale
+    this.renderScenePass(state);
+    let e1 = gl.getError();
+    if (e1) this.logError("scene-pass", new Error("GL 0x" + e1.toString(16)));
+    this.renderBloomPass();
+    let e2 = gl.getError();
+    if (e2) this.logError("bloom-pass", new Error("GL 0x" + e2.toString(16)));
+    this.renderPostPass();
+    let e3 = gl.getError();
+    if (e3) this.logError("post-pass", new Error("GL 0x" + e3.toString(16)));
 
     debug.drawCalls = this._drawCalls;
     debug.glErrors = this._glErrors;
@@ -1572,6 +1579,8 @@ class Renderer {
   }
 
   renderBloomPass() {
+    // DIAGNOSTIC: skip bloom to test
+    if (true) { this._skipBloom(); return; }
     const { gl } = this;
     const scene = this._framebuffers.scene;
     const bright = this._framebuffers.bright;
@@ -1586,11 +1595,11 @@ class Renderer {
     gl.bindVertexArray(this._fullScreenVao);
     gl.disable(gl.BLEND);
 
+    // Step 1: Bright extract from scene
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, scene.texture);
     gl.uniform1i(this._bloomProgram.uniforms.uScene, 0);
     gl.uniform1f(this._bloomProgram.uniforms.uThreshold, 0.7);
-
     gl.bindFramebuffer(gl.FRAMEBUFFER, bright.framebuffer);
     this.setViewport(bright.width, bright.height);
     gl.uniform1i(this._bloomProgram.uniforms.uMode, 0);
@@ -1599,23 +1608,30 @@ class Renderer {
     gl.drawArrays(gl.TRIANGLES, 0, 6);
     this.trackDrawCall();
 
+    // Step 2: Horizontal blur
     gl.bindFramebuffer(gl.FRAMEBUFFER, blur.framebuffer);
     this.setViewport(blur.width, blur.height);
+    gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, bright.texture);
+    gl.uniform1i(this._bloomProgram.uniforms.uScene, 0);
     gl.uniform1i(this._bloomProgram.uniforms.uMode, 1);
     gl.uniform2f(this._bloomProgram.uniforms.uTexel, 1 / bright.width, 1 / bright.height);
     gl.uniform2f(this._bloomProgram.uniforms.uBlurDirection, 1, 0);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
     this.trackDrawCall();
 
+    // Step 3: Vertical blur
     gl.bindFramebuffer(gl.FRAMEBUFFER, bright.framebuffer);
     this.setViewport(bright.width, bright.height);
+    gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, blur.texture);
+    gl.uniform1i(this._bloomProgram.uniforms.uScene, 0);
     gl.uniform1i(this._bloomProgram.uniforms.uMode, 1);
     gl.uniform2f(this._bloomProgram.uniforms.uBlurDirection, 0, 1);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
     this.trackDrawCall();
 
+    // Step 4: Composite scene + bloom
     gl.bindFramebuffer(gl.FRAMEBUFFER, composite.framebuffer);
     this.setViewport(composite.width, composite.height);
     gl.activeTexture(gl.TEXTURE0);
@@ -1628,6 +1644,28 @@ class Renderer {
     gl.uniform2f(this._bloomProgram.uniforms.uTexel, 1 / composite.width, 1 / composite.height);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
     this.trackDrawCall();
+
+    gl.enable(gl.BLEND);
+    gl.bindVertexArray(null);
+  }
+
+
+  _skipBloom() {
+    const { gl } = this;
+    const scene = this._framebuffers.scene;
+    const composite = this._framebuffers.composite;
+    if (!scene || !composite) return;
+    
+    this.useProgram(this._postProgram);
+    gl.bindVertexArray(this._fullScreenVao);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, composite.framebuffer);
+    this.setViewport(composite.width, composite.height);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, scene.texture);
+    if (this._postProgram.uniforms.uScene != null)
+      gl.uniform1i(this._postProgram.uniforms.uScene, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    gl.bindVertexArray(null);
   }
 
   renderPostPass() {
