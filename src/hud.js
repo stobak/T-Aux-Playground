@@ -523,8 +523,8 @@ export class HUD {
     const fps = window.__debug?.fps;
     if (fps == null) return;
     const fpsVal = Math.round(fps);
-    const x = (ctx.canvas?.width ?? 1024) - 70;
-    const y = (ctx.canvas?.height ?? 768) - 16;
+    const x = (ctx.canvas?.width ?? 1024) - 24;
+    const y = (ctx.canvas?.height ?? 768) - 60;
     ctx.save();
     ctx.font = "bold 13px monospace";
     ctx.textAlign = "right";
