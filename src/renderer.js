@@ -577,6 +577,11 @@ class Renderer {
       out float vBrightness;
       flat out int vMode;
 
+      float wrapValue(float value, float span) {
+        float wrapped = mod(value, span);
+        return wrapped < 0.0 ? wrapped + span : wrapped;
+      }
+
       vec2 wrapPosition(vec2 position, vec2 span) {
         return mod(position + span, span);
       }
@@ -646,10 +651,6 @@ class Renderer {
         vAlpha = aBrightness;
       }
 
-      float wrapValue(float value, float span) {
-        float wrapped = mod(value, span);
-        return wrapped < 0.0 ? wrapped + span : wrapped;
-      }
       `,
       `#version 300 es
       precision highp float;
