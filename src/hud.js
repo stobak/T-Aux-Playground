@@ -27,6 +27,8 @@ export class HUD {
     this.bannerTimer = 0;
     this.bannerText = "";
     this.lastFrame = 0;
+    this.frameDt = 1 / 60;
+    this.scorePopups = [];
     this.state = {};
   }
 
@@ -45,6 +47,7 @@ export class HUD {
           : 1 / 60;
 
     this.lastFrame = now;
+    this.frameDt = frameDt;
     this.state = { ...gameState };
 
     if (gameState.wave !== undefined && gameState.wave !== this.lastWave) {
@@ -67,6 +70,7 @@ export class HUD {
     ctx.save();
     this.drawTopStats(gameState);
     this.drawShield(gameState);
+    this.drawScorePopups();
 
     if (this.bannerTimer > 0 && !gameState.gameOver && !gameState.upgradePhase) {
       this.drawWaveBanner(this.bannerText, this.bannerTimer);
@@ -85,6 +89,16 @@ export class HUD {
     }
 
     ctx.restore();
+  }
+
+  addScorePopup(x, y, text, color = "#ffe08a") {
+    this.scorePopups.push({
+      x: Number.isFinite(x) ? x : 0,
+      y: Number.isFinite(y) ? y : 0,
+      text: String(text ?? ""),
+      color,
+      timer: 0.8,
+    });
   }
 
   drawTopStats(gameState) {
@@ -204,6 +218,33 @@ export class HUD {
     ctx.restore();
   }
 
+  drawScorePopups() {
+    const ctx = this.ctx;
+    const dt = this.frameDt > 0 ? this.frameDt : 1 / 60;
+
+    for (let index = this.scorePopups.length - 1; index >= 0; index -= 1) {
+      const popup = this.scorePopups[index];
+      popup.timer = Math.max(0, popup.timer - dt);
+      popup.y -= 40 * dt;
+
+      if (popup.timer <= 0) {
+        this.scorePopups.splice(index, 1);
+        continue;
+      }
+
+      ctx.save();
+      ctx.globalAlpha = clamp(popup.timer / 0.8, 0, 1);
+      ctx.fillStyle = popup.color ?? "#ffe08a";
+      ctx.font = '700 22px "Avenir Next Condensed", "Trebuchet MS", sans-serif';
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.shadowColor = popup.color ?? "#ffe08a";
+      ctx.shadowBlur = 18;
+      ctx.fillText(popup.text, popup.x, popup.y);
+      ctx.restore();
+    }
+  }
+
   drawUpgradeScreen(gameState) {
     const ctx = this.ctx;
     const upgrades = Array.isArray(gameState.upgrades) ? gameState.upgrades : [];
@@ -306,7 +347,7 @@ export class HUD {
 
     ctx.fillStyle = "rgba(180, 219, 255, 0.84)";
     ctx.font = '500 18px "Avenir Next", "Trebuchet MS", sans-serif';
-    ctx.fillText("Press Enter to relaunch once the engine wires restart handling.", this.width * 0.5, this.height * 0.6);
+    ctx.fillText("Press Enter to restart", this.width * 0.5, this.height * 0.6);
     ctx.restore();
   }
 

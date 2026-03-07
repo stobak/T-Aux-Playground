@@ -89,6 +89,15 @@ export class Renderer {
     this.time = 0;
     this.starLayers = this.createStarLayers(options.starDensity);
     this.asteroidShapes = new WeakMap();
+    this.shakeX = 0;
+    this.shakeY = 0;
+    this._shakeAmplitude = 0;
+    this._shakeDuration = 0;
+    this._shakeTimer = 0;
+    this._bgGradient = null;
+    this._vignetteGradient = null;
+    this._gradientWidth = 0;
+    this._gradientHeight = 0;
     this.ctx.imageSmoothingEnabled = true;
   }
 
@@ -98,10 +107,62 @@ export class Renderer {
     this.canvas.width = width;
     this.canvas.height = height;
     this.starLayers = this.createStarLayers();
+    this._bgGradient = null;
+    this._vignetteGradient = null;
+    this._gradientWidth = 0;
+    this._gradientHeight = 0;
   }
 
   getContext() {
     return this.ctx;
+  }
+
+  shake(amplitude = 0, duration = 0) {
+    const nextAmplitude = isFiniteNumber(amplitude) ? Math.max(0, amplitude) : 0;
+    const nextDuration = isFiniteNumber(duration) ? Math.max(0, duration) : 0;
+
+    if (nextAmplitude <= 0 || nextDuration <= 0) {
+      return;
+    }
+
+    const currentStrength =
+      this._shakeTimer > 0 && this._shakeDuration > 0
+        ? this._shakeAmplitude * (this._shakeTimer / this._shakeDuration)
+        : 0;
+
+    this._shakeAmplitude = Math.max(currentStrength, nextAmplitude);
+    this._shakeDuration = Math.max(this._shakeTimer, nextDuration);
+    this._shakeTimer = Math.max(this._shakeTimer, nextDuration);
+  }
+
+  updateShake(dt) {
+    if (this._shakeTimer <= 0 || this._shakeAmplitude <= 0 || this._shakeDuration <= 0) {
+      this.shakeX = 0;
+      this.shakeY = 0;
+      this._shakeAmplitude = 0;
+      this._shakeDuration = 0;
+      this._shakeTimer = 0;
+      return;
+    }
+
+    this._shakeTimer = Math.max(0, this._shakeTimer - dt);
+    const intensity = clamp(this._shakeTimer / this._shakeDuration, 0, 1);
+    const amplitude = this._shakeAmplitude * intensity;
+
+    if (amplitude <= 0.01) {
+      this.shakeX = 0;
+      this.shakeY = 0;
+    } else {
+      this.shakeX = randomBetween(-amplitude, amplitude);
+      this.shakeY = randomBetween(-amplitude, amplitude);
+    }
+
+    if (this._shakeTimer === 0) {
+      this._shakeAmplitude = 0;
+      this._shakeDuration = 0;
+      this.shakeX = 0;
+      this.shakeY = 0;
+    }
   }
 
   createStarLayers(starDensity = 1) {
@@ -126,9 +187,14 @@ export class Renderer {
   }
 
   draw(gameState = {}, dt = 1 / 60) {
-    this.time += isFiniteNumber(dt) && dt > 0 ? dt : 1 / 60;
+    const frameDt = isFiniteNumber(dt) && dt > 0 ? dt : 1 / 60;
+    this.time += frameDt;
+    this.updateShake(frameDt);
     const state = this.normalizeState(gameState);
+    const { ctx } = this;
 
+    ctx.save();
+    ctx.translate(this.shakeX, this.shakeY);
     this.drawBackground(state);
     this.drawParticles(state.particles);
     this.drawAsteroids(state.asteroids);
@@ -139,6 +205,9 @@ export class Renderer {
     if (state.bannerText) {
       this.drawBanner(state.bannerText);
     }
+
+    ctx.translate(-this.shakeX, -this.shakeY);
+    ctx.restore();
   }
 
   normalizeState(gameState) {
@@ -161,16 +230,39 @@ export class Renderer {
     const ship = gameState.ship;
     const shipX = ship?.x ?? this.width * 0.5;
     const shipY = ship?.y ?? this.height * 0.5;
+    const overscan = Math.ceil(Math.max(Math.abs(this.shakeX), Math.abs(this.shakeY), 24));
 
-    const gradient = ctx.createLinearGradient(0, 0, this.width, this.height);
-    gradient.addColorStop(0, this.palette.background);
-    gradient.addColorStop(0.55, this.palette.backgroundAccent);
-    gradient.addColorStop(1, "#02040d");
-    ctx.fillStyle = gradient;
-    ctx.fillRect(0, 0, this.width, this.height);
+    this.ensureBackgroundGradients();
+
+    ctx.fillStyle = this._bgGradient;
+    ctx.fillRect(-overscan, -overscan, this.width + overscan * 2, this.height + overscan * 2);
 
     this.drawNebula(shipX, shipY);
     this.drawStarLayers(shipX, shipY);
+
+    ctx.fillStyle = this._vignetteGradient;
+    ctx.fillRect(-overscan, -overscan, this.width + overscan * 2, this.height + overscan * 2);
+  }
+
+  ensureBackgroundGradients() {
+    if (
+      this._bgGradient &&
+      this._vignetteGradient &&
+      this._gradientWidth === this.width &&
+      this._gradientHeight === this.height
+    ) {
+      return;
+    }
+
+    const { ctx } = this;
+    this._gradientWidth = this.width;
+    this._gradientHeight = this.height;
+
+    const background = ctx.createLinearGradient(0, 0, this.width, this.height);
+    background.addColorStop(0, this.palette.background);
+    background.addColorStop(0.55, this.palette.backgroundAccent);
+    background.addColorStop(1, "#02040d");
+    this._bgGradient = background;
 
     const vignette = ctx.createRadialGradient(
       this.width * 0.5,
@@ -182,8 +274,7 @@ export class Renderer {
     );
     vignette.addColorStop(0, "rgba(0, 0, 0, 0)");
     vignette.addColorStop(1, "rgba(0, 0, 0, 0.45)");
-    ctx.fillStyle = vignette;
-    ctx.fillRect(0, 0, this.width, this.height);
+    this._vignetteGradient = vignette;
   }
 
   drawNebula(shipX, shipY) {
@@ -256,10 +347,18 @@ export class Renderer {
     const { ctx } = this;
     const radius = ship.radius ?? 16;
     const thrustIntensity = getThrustIntensity(ship);
+    const invincible = Boolean(ship.isInvincible) || (ship.invincibleTimer ?? 0) > 0;
+    const blinkAlpha = invincible && Math.floor(this.time / 0.1) % 2 === 1 ? 0.3 : 1;
+    const damageFlashActive = (ship.damageFlashTimer ?? 0) > 0;
+    const shipStroke = damageFlashActive ? "#ff7070" : this.palette.cyan;
+    const shipFill = damageFlashActive ? "rgba(255, 96, 96, 0.18)" : "rgba(0, 255, 255, 0.12)";
+    const cockpitFill = damageFlashActive ? "#ffd3d3" : this.palette.cyanSoft;
+    const shipShadow = damageFlashActive ? "rgba(255, 92, 92, 0.9)" : this.palette.cyan;
 
     ctx.save();
     ctx.translate(ship.x ?? this.width * 0.5, ship.y ?? this.height * 0.5);
     ctx.rotate(normalizeRotation(ship.rotation));
+    ctx.globalAlpha = blinkAlpha;
 
     if (thrustIntensity > 0) {
       const flameLength = radius * (1.2 + 0.45 * Math.sin(this.time * 34)) * thrustIntensity;
@@ -284,10 +383,10 @@ export class Renderer {
       ctx.fill();
     }
 
-    ctx.shadowColor = this.palette.cyan;
+    ctx.shadowColor = shipShadow;
     ctx.shadowBlur = 22;
-    ctx.fillStyle = "rgba(0, 255, 255, 0.12)";
-    ctx.strokeStyle = this.palette.cyan;
+    ctx.fillStyle = shipFill;
+    ctx.strokeStyle = shipStroke;
     ctx.lineWidth = 2.2;
     ctx.beginPath();
     ctx.moveTo(radius * 1.25, 0);
@@ -298,7 +397,7 @@ export class Renderer {
     ctx.fill();
     ctx.stroke();
 
-    ctx.fillStyle = this.palette.cyanSoft;
+    ctx.fillStyle = cockpitFill;
     ctx.beginPath();
     ctx.moveTo(radius * 0.25, 0);
     ctx.lineTo(-radius * 0.25, radius * 0.28);
@@ -312,6 +411,7 @@ export class Renderer {
     if (shieldRatio > 0.01) {
       ctx.save();
       ctx.translate(ship.x ?? this.width * 0.5, ship.y ?? this.height * 0.5);
+      ctx.globalAlpha = blinkAlpha;
       ctx.strokeStyle = `rgba(0, 255, 255, ${0.08 + shieldRatio * 0.18})`;
       ctx.lineWidth = 2.4;
       ctx.shadowColor = this.palette.cyanSoft;
@@ -331,10 +431,13 @@ export class Renderer {
         continue;
       }
 
-      const shape = this.getAsteroidShape(asteroid);
+      const hasVertices = Array.isArray(asteroid.vertices) && asteroid.vertices.length >= 3;
+      const shape = hasVertices ? null : this.getAsteroidShape(asteroid);
+      const points = hasVertices ? asteroid.vertices : shape.points;
+
       ctx.save();
       ctx.translate(asteroid.x ?? 0, asteroid.y ?? 0);
-      ctx.rotate(normalizeRotation(asteroid.rotation) + shape.spin * this.time * 0.08);
+      ctx.rotate(normalizeRotation(asteroid.rotation) + (shape?.spin ?? 0) * this.time * 0.08);
       ctx.fillStyle = this.palette.asteroidFill;
       ctx.strokeStyle = this.palette.asteroid;
       ctx.lineWidth = asteroid.size === "small" ? 1.5 : 2.2;
@@ -342,7 +445,7 @@ export class Renderer {
       ctx.shadowBlur = 10;
       ctx.beginPath();
 
-      shape.points.forEach((point, index) => {
+      points.forEach((point, index) => {
         if (index === 0) {
           ctx.moveTo(point.x, point.y);
         } else {
@@ -354,13 +457,21 @@ export class Renderer {
       ctx.fill();
       ctx.stroke();
 
-      ctx.strokeStyle = "rgba(255, 255, 255, 0.12)";
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(shape.points[1].x * 0.35, shape.points[1].y * 0.35);
-      ctx.lineTo(shape.points[4].x * 0.2, shape.points[4].y * 0.2);
-      ctx.lineTo(shape.points[7].x * 0.3, shape.points[7].y * 0.3);
-      ctx.stroke();
+      if (points.length >= 3) {
+        const pointCount = points.length;
+        const detailA = points[1 % pointCount];
+        const detailB = points[4 % pointCount];
+        const detailC = points[7 % pointCount];
+
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.12)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(detailA.x * 0.35, detailA.y * 0.35);
+        ctx.lineTo(detailB.x * 0.2, detailB.y * 0.2);
+        ctx.lineTo(detailC.x * 0.3, detailC.y * 0.3);
+        ctx.stroke();
+      }
+
       ctx.restore();
     }
   }
@@ -403,10 +514,21 @@ export class Renderer {
 
       const pulse = 0.9 + Math.sin(this.time * 6 + (crystal.x ?? 0) * 0.02) * 0.12;
       const size = (crystal.radius ?? 9) * pulse;
+      const remainingLifetime = isFiniteNumber(crystal.remainingLifetime)
+        ? crystal.remainingLifetime
+        : isFiniteNumber(crystal.lifetime) && isFiniteNumber(crystal.age)
+          ? Math.max(0, crystal.lifetime - crystal.age)
+          : Infinity;
+      const fadeAlpha = remainingLifetime < 3 ? clamp(remainingLifetime / 3, 0, 1) : 1;
+
+      if (fadeAlpha <= 0) {
+        continue;
+      }
 
       ctx.save();
       ctx.translate(crystal.x ?? 0, crystal.y ?? 0);
       ctx.rotate(Math.PI / 4 + this.time * 0.8);
+      ctx.globalAlpha = fadeAlpha;
       ctx.shadowColor = this.palette.gold;
       ctx.shadowBlur = 16;
       ctx.fillStyle = "rgba(255, 215, 0, 0.32)";
@@ -417,7 +539,7 @@ export class Renderer {
       ctx.stroke();
 
       ctx.fillStyle = this.palette.goldSoft;
-      ctx.globalAlpha = 0.85;
+      ctx.globalAlpha = fadeAlpha * 0.85;
       drawDiamond(ctx, size * 0.42);
       ctx.fill();
       ctx.restore();
