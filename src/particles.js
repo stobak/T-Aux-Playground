@@ -1,5 +1,3 @@
-import { Renderer } from "./renderer.js";
-
 const TAU = Math.PI * 2;
 
 export const SHAPE_GLOW = 0;
@@ -8,6 +6,8 @@ export const SHAPE_RING = 2;
 export const SHAPE_DIAMOND = 3;
 
 const DEFAULT_MAX_PARTICLES = 350;
+const GPU_INSTANCE_STRIDE = 12;
+const GPU_BUFFER_CAPACITY = 350;
 
 const VOID_NEON_PALETTE = Object.freeze({
   primaryCyan: "#00F0FF",
@@ -38,6 +38,9 @@ const COLOR_ALIASES = new Map(
     "rgba(255, 213, 168, 0.85)": VOID_NEON_PALETTE.accentGold,
   })
 );
+
+const COLOR_RGB_CACHE = new Map();
+const DEFAULT_RGB = parseHexColorToRgbFloats(VOID_NEON_PALETTE.textHigh) ?? [1, 1, 1];
 
 function randomBetween(min, max) {
   return min + Math.random() * (max - min);
@@ -71,69 +74,44 @@ function resolveEffectColors(colors, fallbackColors, options = {}) {
   return resolved;
 }
 
-function parseColor(color) {
+function parseHexColorToRgbFloats(color) {
   if (typeof color !== "string") {
     return null;
   }
 
   const normalized = color.trim();
-  if (!normalized) {
+  if (!normalized.startsWith("#")) {
     return null;
   }
 
-  if (normalized.startsWith("#")) {
-    const hex = normalized.slice(1);
-    const expanded = hex.length === 3 ? hex.split("").map((value) => value + value).join("") : hex;
-    if (expanded.length !== 6) {
-      return null;
-    }
-
-    const value = Number.parseInt(expanded, 16);
-    if (!Number.isFinite(value)) {
-      return null;
-    }
-
-    return {
-      r: (value >> 16) & 255,
-      g: (value >> 8) & 255,
-      b: value & 255,
-    };
-  }
-
-  const match = normalized.match(
-    /^rgba?\(\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)/i
-  );
-  if (!match) {
+  const hex = normalized.slice(1);
+  const expanded = hex.length === 3 ? hex.split("").map((value) => value + value).join("") : hex;
+  if (expanded.length !== 6) {
     return null;
   }
 
-  return {
-    r: clamp(Number.parseFloat(match[1]), 0, 255),
-    g: clamp(Number.parseFloat(match[2]), 0, 255),
-    b: clamp(Number.parseFloat(match[3]), 0, 255),
-  };
-}
-
-function mixColors(colorA, colorB, weight = 0.5) {
-  const parsedA = parseColor(colorA);
-  const parsedB = parseColor(colorB);
-  if (!parsedA || !parsedB) {
-    return weight >= 0.5 ? colorB : colorA;
+  const value = Number.parseInt(expanded, 16);
+  if (!Number.isFinite(value)) {
+    return null;
   }
 
-  const t = clamp(weight, 0, 1);
-  return `rgb(${Math.round(parsedA.r + (parsedB.r - parsedA.r) * t)}, ${Math.round(
-    parsedA.g + (parsedB.g - parsedA.g) * t
-  )}, ${Math.round(parsedA.b + (parsedB.b - parsedA.b) * t)})`;
+  return [
+    ((value >> 16) & 255) / 255,
+    ((value >> 8) & 255) / 255,
+    (value & 255) / 255,
+  ];
 }
 
-function drawDiamondShape(ctx, size) {
-  ctx.beginPath();
-  ctx.moveTo(0, -size);
-  ctx.lineTo(size * 0.8, 0);
-  ctx.lineTo(0, size);
-  ctx.lineTo(-size * 0.8, 0);
-  ctx.closePath();
+function getColorRgbFloats(color) {
+  const normalized = normalizeColor(color, VOID_NEON_PALETTE.textHigh);
+  const cached = COLOR_RGB_CACHE.get(normalized);
+  if (cached) {
+    return cached;
+  }
+
+  const parsed = parseHexColorToRgbFloats(normalized) ?? DEFAULT_RGB;
+  COLOR_RGB_CACHE.set(normalized, parsed);
+  return parsed;
 }
 
 function normalizeShape(shape) {
@@ -177,6 +155,7 @@ function createParticle(poolIndex) {
     active: false,
     alpha: 1,
     comboAccent: true,
+    _rgb: DEFAULT_RGB,
   };
 }
 
@@ -201,111 +180,9 @@ function resetParticleDefaults(particle) {
   particle.active = false;
   particle.alpha = 1;
   particle.comboAccent = true;
+  particle._rgb = DEFAULT_RGB;
   return particle;
 }
-
-const PARTICLE_RENDER_PATCH = Symbol.for("taaux.rendererParticleShapePatch");
-
-function patchRendererParticleShapes() {
-  if (typeof Renderer !== "function" || Renderer.prototype[PARTICLE_RENDER_PATCH]) {
-    return;
-  }
-
-  Renderer.prototype.drawParticles = function drawParticles(particles, combo = 0) {
-    const { ctx } = this;
-    const comboActive = combo >= 3;
-    this._particleGlowBudget = 8;
-
-    for (const particle of particles) {
-      let saved = false;
-      try {
-        if (!particle || particle.active === false) {
-          continue;
-        }
-
-        const maxLife = Math.max(0.0001, particle.maxLife ?? particle.life ?? 1);
-        const lifeRatio = clamp((particle.life ?? maxLife) / maxLife, 0, 1);
-        const alpha = clamp((particle.alpha ?? 1) * lifeRatio, 0, 1);
-        const size = (particle.size ?? 2.5) * (0.45 + (1 - lifeRatio) * 0.9);
-        let fillColor = particle.color ?? this.palette.primaryCyan;
-        let glowColor = particle.glowColor ?? particle.color ?? this.palette.primaryCyan;
-
-        if (comboActive && particle.comboAccent !== false) {
-          const comboPhase =
-            0.5 +
-            Math.sin(this.time * 18 + (particle.x ?? 0) * 0.05 + (particle.y ?? 0) * 0.05) * 0.5;
-          const blend = 0.18 + comboPhase * 0.34;
-          fillColor = mixColors(fillColor, this.palette.comboMagenta, blend);
-          glowColor = mixColors(glowColor, this.palette.comboMagenta, Math.min(0.85, blend + 0.12));
-        }
-
-        ctx.save();
-        saved = true;
-        ctx.translate(particle.x ?? 0, particle.y ?? 0);
-        ctx.rotate(particle.rotation ?? 0);
-        ctx.globalAlpha = alpha;
-        if (this._particleGlowBudget > 0 && (particle.glow ?? 0) > 0) {
-          ctx.shadowColor = glowColor;
-          ctx.shadowBlur = Math.min(particle.glow ?? 12, 20);
-          this._particleGlowBudget -= 1;
-        } else {
-          ctx.shadowBlur = 0;
-        }
-
-        ctx.fillStyle = fillColor;
-        ctx.strokeStyle = fillColor;
-        ctx.lineWidth = particle.lineWidth ?? 1.2;
-
-        switch (particle.shape) {
-          case SHAPE_STREAK:
-          case "streak": {
-            const trail = particle.length ?? Math.max(4, size * 2.8);
-            const angle = Math.atan2(particle.vy ?? 0, particle.vx ?? 0);
-            ctx.rotate(angle);
-            ctx.beginPath();
-            ctx.moveTo(-trail, 0);
-            ctx.lineTo(0, 0);
-            ctx.stroke();
-            break;
-          }
-          case SHAPE_RING:
-          case "ring":
-            ctx.beginPath();
-            ctx.arc(0, 0, size * 1.5, 0, TAU);
-            ctx.stroke();
-            break;
-          case SHAPE_DIAMOND:
-          case "diamond":
-            drawDiamondShape(ctx, size);
-            ctx.fill();
-            break;
-          case SHAPE_GLOW:
-          case "glow":
-          default:
-            ctx.beginPath();
-            ctx.arc(0, 0, size, 0, TAU);
-            ctx.fill();
-            break;
-        }
-      } catch (error) {
-        this.logDrawError("particle", error);
-      } finally {
-        if (saved) {
-          ctx.restore();
-        }
-      }
-    }
-  };
-
-  Object.defineProperty(Renderer.prototype, PARTICLE_RENDER_PATCH, {
-    value: true,
-    configurable: false,
-    enumerable: false,
-    writable: false,
-  });
-}
-
-patchRendererParticleShapes();
 
 export class ParticleSystem {
   constructor(options = {}) {
@@ -315,6 +192,8 @@ export class ParticleSystem {
     this.particles = new Array(this.maxParticles);
     this.freeList = new Uint32Array(this.maxParticles);
     this.freeListIndex = this.maxParticles;
+    this._gpuBuffer = new Float32Array(GPU_BUFFER_CAPACITY * GPU_INSTANCE_STRIDE);
+    this._gpuInstanceData = { buffer: this._gpuBuffer, count: 0 };
 
     for (let index = 0; index < this.maxParticles; index += 1) {
       this.particles[index] = createParticle(index);
@@ -335,6 +214,8 @@ export class ParticleSystem {
         resetParticleDefaults(this.particles[index]);
         this.freeList[index] = this.maxParticles - index - 1;
       }
+
+      this._gpuInstanceData.count = 0;
     } catch (error) {
       this.logParticleError("clear", error);
     }
@@ -415,11 +296,13 @@ export class ParticleSystem {
         }
 
         try {
+          particle.x = (particle.x ?? 0) + (particle.vx ?? 0) * frameDt;
+          particle.y = (particle.y ?? 0) + (particle.vy ?? 0) * frameDt;
+
           const drag = Math.pow(particle.drag ?? 0.98, dragFactor);
           particle.vx = (particle.vx ?? 0) * drag;
           particle.vy = (particle.vy ?? 0) * drag;
-          particle.x = (particle.x ?? 0) + (particle.vx ?? 0) * frameDt;
-          particle.y = (particle.y ?? 0) + (particle.vy ?? 0) * frameDt;
+
           particle.rotation = (particle.rotation ?? 0) + (particle.spin ?? 0) * frameDt;
           particle.life = (particle.life ?? 0) - frameDt;
           particle.size = Math.max(0.2, (particle.size ?? 1) + (particle.grow ?? 0) * frameDt);
@@ -437,6 +320,46 @@ export class ParticleSystem {
     }
 
     return this.particles;
+  }
+
+  getInstanceData() {
+    const buffer = this._gpuBuffer;
+    let activeCount = 0;
+
+    try {
+      for (let index = 0; index < this.maxParticles; index += 1) {
+        const particle = this.particles[index];
+        if (!particle?.active) {
+          continue;
+        }
+
+        if (activeCount >= GPU_BUFFER_CAPACITY) {
+          break;
+        }
+
+        const offset = activeCount * GPU_INSTANCE_STRIDE;
+        const rgb = particle._rgb ?? DEFAULT_RGB;
+
+        buffer[offset] = particle.x ?? 0;
+        buffer[offset + 1] = particle.y ?? 0;
+        buffer[offset + 2] = particle.vx ?? 0;
+        buffer[offset + 3] = particle.vy ?? 0;
+        buffer[offset + 4] = particle.size ?? 0;
+        buffer[offset + 5] = rgb[0] ?? DEFAULT_RGB[0];
+        buffer[offset + 6] = rgb[1] ?? DEFAULT_RGB[1];
+        buffer[offset + 7] = rgb[2] ?? DEFAULT_RGB[2];
+        buffer[offset + 8] = clamp(particle.alpha ?? 1, 0, 1);
+        buffer[offset + 9] = Math.max(0, particle.life ?? 0);
+        buffer[offset + 10] = Math.max(0.01, particle.maxLife ?? particle.life ?? 0.01);
+        buffer[offset + 11] = particle.shape ?? SHAPE_GLOW;
+        activeCount += 1;
+      }
+    } catch (error) {
+      this.logParticleError("getInstanceData", error);
+    }
+
+    this._gpuInstanceData.count = activeCount;
+    return this._gpuInstanceData;
   }
 
   handleEvent(eventName, payload = {}) {
@@ -707,6 +630,7 @@ export class ParticleSystem {
     target.length = particle.length ?? 8;
     target.lineWidth = particle.lineWidth ?? 1.4;
     target.comboAccent = particle.comboAccent ?? true;
+    target._rgb = getColorRgbFloats(color);
     target.active = true;
 
     return target;
