@@ -108,6 +108,10 @@ export class AudioManager {
       case "upgrade":
       case "wavecomplete":
         return this.playChime(options);
+      case "pause":
+      case "paused":
+      case "ui":
+        return this.playPause(options);
       case "shiphit":
         return this.playShipHit(options);
       default:
@@ -290,6 +294,21 @@ export class AudioManager {
     oscillator.start(now);
     oscillator.stop(now + 0.26);
     return oscillator;
+  }
+
+  playPause(options = {}) {
+    const context = this.context;
+    if (!context || this.muted) {
+      return null;
+    }
+
+    return this.playTone({
+      frequency: options.frequency ?? 800,
+      type: "sine",
+      start: context.currentTime,
+      duration: options.duration ?? 0.04,
+      volume: options.volume ?? 0.06,
+    });
   }
 
   playTone({ frequency, type, start, duration, volume }) {

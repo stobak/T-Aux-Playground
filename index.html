@@ -387,6 +387,7 @@
 
         if (runtime.missingModules.length === 0) {
           runtime.startMode = "game";
+          refreshButton.hidden = true;
           startButton.textContent = "Launch Miner";
           bootStatus.innerHTML =
             "<strong>Core systems online.</strong> Full gameplay modules detected. Press Launch Miner to start the run.";
@@ -394,6 +395,7 @@
             "If the integrated engine exposes a standard start/update interface, this page will hand off rendering, HUD, particles, and audio automatically.";
         } else {
           runtime.startMode = "preview";
+          refreshButton.hidden = false;
           startButton.textContent = "Launch Preview";
           bootStatus.innerHTML = `<strong>Integration pending.</strong> Waiting on: ${runtime.missingModules.join(", ")}. Visual, HUD, particle, and audio systems are active.`;
           bootFooter.textContent =
@@ -436,15 +438,23 @@
 
         function onGameEvent(event) {
           const { type, state } = event;
+          const asteroid = event.asteroid ?? null;
+          const asteroidDestroyed = type === "asteroidHit" && asteroid && asteroid.active === false;
 
-          if (type === "asteroidHit" && event.asteroid && !event.asteroid.active) {
-            const crystal = new Crystal(event.asteroid.x, event.asteroid.y, event.asteroid.crystalValue ?? 1);
+          if (asteroidDestroyed) {
+            const crystal = new Crystal(asteroid.x, asteroid.y, asteroid.crystalValue ?? 1);
             state.crystals.push(crystal);
-            particles.spawnExplosion(event.asteroid.x, event.asteroid.y, {
-              count: 16 + Math.round(event.asteroid.radius ?? 20),
-              radius: event.asteroid.radius ?? 20,
+            particles.spawnExplosion(asteroid.x, asteroid.y, {
+              count: 16 + Math.round(asteroid.radius ?? 20),
+              radius: asteroid.radius ?? 20,
               speed: 200,
             });
+            if (typeof hud.addScorePopup === "function") {
+              hud.addScorePopup(asteroid.x, asteroid.y, getAsteroidScoreText(asteroid), "#d8ffff");
+            }
+            if (isLargeAsteroid(asteroid) && typeof renderer.shake === "function") {
+              renderer.shake(4, 0.15);
+            }
           } else if (type === "asteroidHit") {
             const bx = event.bullet?.x ?? event.asteroid?.x ?? 0;
             const by = event.bullet?.y ?? event.asteroid?.y ?? 0;
@@ -462,6 +472,9 @@
               speed: 180,
               colors: ["#ff8f7a", "#ffd166", "#ff6633"],
             });
+            if (typeof renderer.shake === "function") {
+              renderer.shake(8, 0.3);
+            }
           }
         }
 
@@ -475,12 +488,26 @@
         });
 
         const ship = new Ship(WIDTH / 2, HEIGHT / 2);
-        engine.setState({ ship, shield: ship.shield, maxShield: ship.stats.shieldMax });
+        engine.setState({ ship, shield: ship.shield, maxShield: ship.stats.shieldMax, paused: false });
         particles.clear();
 
         const gameKeyHandler = (event) => {
           if (event.repeat) return;
           const state = engine.state;
+
+          if (event.code === "KeyP") {
+            event.preventDefault();
+            state.paused = !state.paused;
+            audio.playPause();
+            if (state.paused) {
+              audio.stopThrust();
+            }
+            return;
+          }
+
+          if (state.paused) {
+            return;
+          }
 
           if (state.upgradePhase && Array.isArray(state.upgrades) && state.upgrades.length > 0) {
             const num = parseInt(event.key);
@@ -488,7 +515,11 @@
               const upgrade = state.upgrades[num - 1];
               if ((state.crystalsHeld ?? 0) >= (upgrade.cost ?? 0)) {
                 state.crystalsHeld -= upgrade.cost;
-                waveManager.selectUpgrade(state, upgrade.id, ship.stats);
+                const appliedUpgrade = waveManager.selectUpgrade(state, upgrade.id, ship.stats);
+                if (appliedUpgrade?.id === "shield_plus") {
+                  ship.shield = ship.stats.shieldMax;
+                  engine.setState({ shield: ship.shield, maxShield: ship.stats.shieldMax });
+                }
                 audio.play("upgrade");
               }
               return;
@@ -514,6 +545,7 @@
               gameOver: false,
               upgradePhase: false,
               upgrades: [],
+              paused: false,
             });
             waveManager.wave = 0;
             waveManager.inIntermission = false;
@@ -544,33 +576,46 @@
           return;
         }
 
-        integrated.engine[integrated.stepper](dt);
         const state = integrated.engine.state;
         if (!state) return;
+        const isPaused = Boolean(state.paused);
 
-        if (state.ship?.active && state.ship.stats?.magnetRange > 0) {
-          for (const crystal of state.crystals) {
-            if (crystal?.active && typeof crystal.applyMagnet === "function") {
-              crystal.applyMagnet(state.ship, dt);
+        if (!isPaused) {
+          integrated.engine[integrated.stepper](dt);
+
+          if (state.ship?.active && state.ship.stats?.magnetRange > 0) {
+            for (const crystal of state.crystals) {
+              if (crystal?.active && typeof crystal.applyMagnet === "function") {
+                crystal.applyMagnet(state.ship, dt);
+              }
             }
           }
+
+          if (state.ship?.active && state.ship.thrusting) {
+            const s = state.ship;
+            particles.spawnThrust(
+              s.x - Math.cos(s.rotation) * s.radius,
+              s.y - Math.sin(s.rotation) * s.radius,
+              s.rotation,
+              { count: 3 }
+            );
+          }
+
+          particles.update(dt);
         }
 
-        if (state.ship?.active && state.ship.thrusting) {
-          const s = state.ship;
-          particles.spawnThrust(
-            s.x - Math.cos(s.rotation) * s.radius,
-            s.y - Math.sin(s.rotation) * s.radius,
-            s.rotation,
-            { count: 3 }
-          );
-        }
-
-        particles.update(dt);
         state.particles = particles.particles;
         state.audioMuted = audio.isMuted;
-        renderer.draw(state, dt);
-        hud.update(state, dt);
+        state.paused = isPaused;
+        const renderDt = isPaused ? 1e-6 : dt;
+        renderer.draw(state, renderDt);
+        hud.update(state, renderDt);
+        if (isPaused) {
+          audio.stopThrust();
+          drawPauseOverlay();
+          return;
+        }
+
         audio.update(state);
       }
 
@@ -616,6 +661,7 @@
           maxShield: 100,
           gameOver: false,
           upgradePhase: false,
+          paused: false,
           debugOverlay: null,
           upgrades: [
             {
@@ -652,6 +698,7 @@
         preview.shield = 84;
         preview.gameOver = false;
         preview.upgradePhase = false;
+        preview.paused = false;
         preview.debugOverlay = null;
         preview._bulletTimer = 0;
         preview._overlayTimer = 0;
@@ -764,6 +811,49 @@
 
       function clampPreviewShield(value) {
         return Math.max(0, Math.min(100, value));
+      }
+
+      function getAsteroidScoreText(asteroid) {
+        if (isLargeAsteroid(asteroid)) {
+          return "+100";
+        }
+
+        if ((asteroid?.size ?? "") === "medium" || (asteroid?.radius ?? 0) >= 25) {
+          return "+50";
+        }
+
+        return "+25";
+      }
+
+      function isLargeAsteroid(asteroid) {
+        return (asteroid?.size ?? "") === "large" || (asteroid?.radius ?? 0) >= 40;
+      }
+
+      function drawPauseOverlay() {
+        const ctx = renderer.getContext?.() ?? canvas.getContext("2d");
+        if (!ctx) {
+          return;
+        }
+
+        const width = 260;
+        const height = 76;
+        const x = WIDTH * 0.5 - width * 0.5;
+        const y = HEIGHT * 0.5 - height * 0.5;
+
+        ctx.save();
+        ctx.fillStyle = "rgba(4, 9, 19, 0.7)";
+        ctx.strokeStyle = "rgba(0, 255, 255, 0.34)";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.roundRect(x, y, width, height, 20);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = "#d8ffff";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.font = '700 34px "Avenir Next Condensed", "Trebuchet MS", sans-serif';
+        ctx.fillText("PAUSED", WIDTH * 0.5, HEIGHT * 0.5 + 2);
+        ctx.restore();
       }
 
       function createAsteroid(x, y, spin, vx, vy, size) {
