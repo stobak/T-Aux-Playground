@@ -16,6 +16,8 @@ const BOMB_DURATION_MS = 600;
 const DEATH_SLOW_MO_DURATION_MS = 1000;
 const DEATH_SLOW_MO_END_SCALE = 0.1;
 const BULLET_TRAIL_LENGTH = 6;
+const ENTITY_CLEANUP_INTERVAL_FRAMES = 60;
+const KILL_TIMESTAMP_CAPACITY = 20;
 const ASTEROID_SCORE_VALUES = Object.freeze({
   small: 25,
   medium: 50,
@@ -142,7 +144,10 @@ export class GameEngine {
     this.timeDistortion = null;
     this.deathSlowMo = null;
     this.gameFrozen = false;
-    this.killTimestamps = [];
+    this.killTimestamps = new Float64Array(KILL_TIMESTAMP_CAPACITY);
+    this.killTimestampStart = 0;
+    this.killTimestampCount = 0;
+    this.cleanupFrameCounter = 0;
     this.pendingBomb = false;
     this.actionTarget = this.input?.target ?? globalThis?.window ?? null;
     this.boundActionKeyDown = this.handleActionKeyDown.bind(this);
@@ -199,7 +204,7 @@ export class GameEngine {
   setState(partialState = {}) {
     const restartingGame = this.state.gameOver === true && partialState.gameOver === false;
 
-    this.state = { ...this.state, ...partialState };
+    Object.assign(this.state, partialState);
 
     if (restartingGame) {
       this.state.combo = partialState.combo ?? 0;
@@ -241,7 +246,9 @@ export class GameEngine {
     this.timeDistortion = null;
     this.deathSlowMo = null;
     this.gameFrozen = false;
-    this.killTimestamps.length = 0;
+    this.killTimestampStart = 0;
+    this.killTimestampCount = 0;
+    this.cleanupFrameCounter = 0;
     this.pendingBomb = false;
   }
 
@@ -367,16 +374,31 @@ export class GameEngine {
 
   registerKill(enemy) {
     const timestamp = this.now();
-    this.killTimestamps.push(timestamp);
-    this.killTimestamps = this.killTimestamps.filter(
-      (recentTimestamp) => timestamp - recentTimestamp <= KILL_CHAIN_WINDOW_MS,
-    );
+    if (this.killTimestampCount < KILL_TIMESTAMP_CAPACITY) {
+      const insertIndex = (this.killTimestampStart + this.killTimestampCount) % KILL_TIMESTAMP_CAPACITY;
+      this.killTimestamps[insertIndex] = timestamp;
+      this.killTimestampCount += 1;
+    } else {
+      this.killTimestamps[this.killTimestampStart] = timestamp;
+      this.killTimestampStart = (this.killTimestampStart + 1) % KILL_TIMESTAMP_CAPACITY;
+    }
+
+    while (this.killTimestampCount > 0) {
+      const oldestTimestamp = this.killTimestamps[this.killTimestampStart];
+
+      if (timestamp - oldestTimestamp <= KILL_CHAIN_WINDOW_MS) {
+        break;
+      }
+
+      this.killTimestampStart = (this.killTimestampStart + 1) % KILL_TIMESTAMP_CAPACITY;
+      this.killTimestampCount -= 1;
+    }
 
     if (enemy?.entityType === "asteroid" && enemy?.size === "large") {
       this.triggerTimeDistortion();
     }
 
-    if (this.killTimestamps.length >= KILL_CHAIN_TARGET) {
+    if (this.killTimestampCount >= KILL_CHAIN_TARGET) {
       this.triggerTimeDistortion();
     }
   }
@@ -451,6 +473,7 @@ export class GameEngine {
     this.runSafely("GameEngine.update", () => {
       const frameDt = toPositiveNumber(dt, this.fixedTimeStep);
       const scaledDt = frameDt * this.updateTemporalState(frameDt);
+      const shouldPruneInactiveEntities = this.shouldPruneInactiveEntities();
       const { state } = this;
       const { ship } = state;
 
@@ -459,7 +482,9 @@ export class GameEngine {
       this.syncRuntimeState();
 
       if (state.gameOver && this.gameFrozen) {
-        this.pruneInactiveEntities();
+        if (shouldPruneInactiveEntities) {
+          this.pruneInactiveEntities();
+        }
         return;
       }
 
@@ -476,7 +501,9 @@ export class GameEngine {
         );
 
         if (spawnedBullets.length > 0) {
-          state.bullets.push(...spawnedBullets);
+          for (let index = 0; index < spawnedBullets.length; index += 1) {
+            state.bullets.push(spawnedBullets[index]);
+          }
           this.emit("bulletFired", { bullets: spawnedBullets, ship });
         }
 
@@ -492,7 +519,9 @@ export class GameEngine {
       this.updateCollection(state.particles, scaledDt);
       this.updateBombEffects(frameDt);
       this.handleCollisions();
-      this.pruneInactiveEntities();
+      if (shouldPruneInactiveEntities) {
+        this.pruneInactiveEntities();
+      }
 
       if (typeof this.waveManager?.check === "function") {
         this.runSafely("WaveManager.check", () => this.waveManager.check(state));
@@ -558,7 +587,13 @@ export class GameEngine {
           const updateResult = entity.update(dt, this.state);
 
           if (Array.isArray(updateResult?.bullets) && updateResult.bullets.length > 0) {
-            this.state.bullets.push(...updateResult.bullets.filter(Boolean));
+            for (let index = 0; index < updateResult.bullets.length; index += 1) {
+              const bullet = updateResult.bullets[index];
+
+              if (bullet) {
+                this.state.bullets.push(bullet);
+              }
+            }
           }
         }
 
@@ -770,9 +805,29 @@ export class GameEngine {
     }
 
     const enemy = options.enemy ?? result.asteroid ?? null;
-    const fragments = Array.isArray(result.fragments) ? result.fragments.filter(Boolean) : [];
+    const fragments = Array.isArray(result.fragments) ? result.fragments : [];
+
+    if (fragments.length > 0) {
+      let writeIndex = 0;
+
+      for (let readIndex = 0; readIndex < fragments.length; readIndex += 1) {
+        const fragment = fragments[readIndex];
+
+        if (!fragment) {
+          continue;
+        }
+
+        fragments[writeIndex] = fragment;
+        writeIndex += 1;
+      }
+
+      fragments.length = writeIndex;
+    }
+
     if (fragments.length > 0 && Array.isArray(this.state.asteroids)) {
-      this.state.asteroids.push(...fragments);
+      for (let index = 0; index < fragments.length; index += 1) {
+        this.state.asteroids.push(fragments[index]);
+      }
     }
 
     const scoreValue = isFiniteNumber(result.scoreValue)
@@ -977,11 +1032,41 @@ export class GameEngine {
   }
 
   pruneInactiveEntities() {
-    this.state.bullets = this.state.bullets.filter((entity) => entity?.active);
-    this.state.asteroids = this.state.asteroids.filter((entity) => entity?.active);
-    this.state.crystals = this.state.crystals.filter((entity) => entity?.active);
-    this.state.particles = this.state.particles.filter((entity) => entity?.active);
-    this.state.bombEffects = this.state.bombEffects.filter((effect) => effect?.active !== false);
+    this.compactCollectionInPlace(this.state.bullets, (entity) => !entity?.active);
+    this.compactCollectionInPlace(this.state.asteroids, (entity) => !entity?.active);
+    this.compactCollectionInPlace(this.state.crystals, (entity) => !entity?.active);
+    this.compactCollectionInPlace(this.state.particles, (entity) => !entity?.active);
+    this.compactCollectionInPlace(this.state.bombEffects, (effect) => effect?.active === false);
+  }
+
+  shouldPruneInactiveEntities() {
+    this.cleanupFrameCounter += 1;
+
+    if (this.cleanupFrameCounter < ENTITY_CLEANUP_INTERVAL_FRAMES) {
+      return false;
+    }
+
+    this.cleanupFrameCounter = 0;
+    return true;
+  }
+
+  compactCollectionInPlace(collection, shouldRemove) {
+    if (!Array.isArray(collection) || collection.length === 0) {
+      return;
+    }
+
+    let index = 0;
+
+    while (index < collection.length) {
+      if (!shouldRemove(collection[index])) {
+        index += 1;
+        continue;
+      }
+
+      const lastIndex = collection.length - 1;
+      collection[index] = collection[lastIndex];
+      collection.pop();
+    }
   }
 
   emit(type, payload = {}) {

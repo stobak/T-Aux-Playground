@@ -103,7 +103,11 @@ export class Ship extends Entity {
     }
 
     if (controls.shoot) {
-      spawnedBullets.push(...this.shoot());
+      const bullets = this.shoot();
+
+      for (let index = 0; index < bullets.length; index += 1) {
+        spawnedBullets.push(bullets[index]);
+      }
     }
 
     return spawnedBullets;
