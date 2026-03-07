@@ -207,7 +207,7 @@ export class GameEngine {
         continue;
       }
 
-      entity.update(dt, this.state);
+      if (typeof entity.update === "function") entity.update(dt, this.state);
       this.wrapEntity(entity);
     }
   }

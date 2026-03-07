@@ -411,6 +411,7 @@
         if (runtime.startMode === "game") {
           try {
             runtime.integrated = await createIntegratedSession();
+
             runtime.mode = "game";
             particles.clear();
             return;
