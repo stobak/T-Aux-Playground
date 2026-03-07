@@ -20,8 +20,8 @@ const DEFAULT_PALETTE = {
   explosionSoft: "#FFD700",
 };
 
-const GRID_SPACING = 50;
-const GRID_PULL_RADIUS = 100;
+const GRID_SPACING = 70;
+const GRID_PULL_RADIUS = 80;
 const GRID_MAX_DISPLACEMENT = 20;
 const GRID_RIPPLE_AMPLITUDE = 50;
 const GRID_RIPPLE_FREQUENCY = 0.05;
@@ -384,21 +384,17 @@ export class Renderer {
     const offset = Math.round(4 * t);
     if (offset < 1) return;
     try {
+      // Use lightweight overlay approach instead of pixel-by-pixel getImageData
       const w = ctx.canvas.width;
       const h = ctx.canvas.height;
-      const imageData = ctx.getImageData(0, 0, w, h);
-      const data = imageData.data;
-      const copy = new Uint8ClampedArray(data);
-      for (let y = 0; y < h; y++) {
-        for (let x = 0; x < w; x++) {
-          const i = (y * w + x) * 4;
-          const rSrc = Math.min(w - 1, x + offset);
-          data[i] = copy[(y * w + rSrc) * 4];
-          const bSrc = Math.max(0, x - offset);
-          data[i + 2] = copy[(y * w + bSrc) * 4 + 2];
-        }
-      }
-      ctx.putImageData(imageData, 0, 0);
+      ctx.save();
+      ctx.globalCompositeOperation = "lighter";
+      ctx.globalAlpha = t * 0.15;
+      ctx.fillStyle = "rgba(255,0,0,1)";
+      ctx.fillRect(offset, 0, w, h);
+      ctx.fillStyle = "rgba(0,0,255,1)";
+      ctx.fillRect(-offset, 0, w, h);
+      ctx.restore();
     } catch (_) { /* ignore */ }
   }
 
@@ -573,6 +569,7 @@ export class Renderer {
   }
 
   draw(gameState = {}, dt = 1 / 60) {
+    this._currentFps = window.__debug?.fps ?? 60;
     const frameDt = isFiniteNumber(dt) && dt > 0 ? dt : 1 / 60;
     this.time += frameDt;
     this.updateShake(frameDt);
@@ -1404,6 +1401,7 @@ export class Renderer {
   drawParticles(particles, combo = 0) {
     const { ctx } = this;
     const comboActive = combo >= 3;
+    this._particleGlowBudget = 8; // max particles with shadowBlur per frame
 
     for (const particle of particles) {
       let saved = false;
@@ -1433,8 +1431,14 @@ export class Renderer {
         ctx.translate(particle.x ?? 0, particle.y ?? 0);
         ctx.rotate(particle.rotation ?? 0);
         ctx.globalAlpha = alpha;
-        ctx.shadowColor = glowColor;
-        ctx.shadowBlur = particle.glow ?? 12;
+        // Performance: only blur first 8 particles per frame, rest draw without glow
+        if (this._particleGlowBudget > 0 && (particle.glow ?? 0) > 0) {
+          ctx.shadowColor = glowColor;
+          ctx.shadowBlur = Math.min(particle.glow ?? 12, 20);
+          this._particleGlowBudget--;
+        } else {
+          ctx.shadowBlur = 0;
+        }
         ctx.fillStyle = fillColor;
         ctx.strokeStyle = fillColor;
         ctx.lineWidth = particle.lineWidth ?? 1.2;

@@ -508,11 +508,31 @@ export class HUD {
       if (gameState.audioMuted) {
         this.safeDraw("muted badge", () => this.drawMutedBadge());
       }
+
+      this.safeDraw("fps counter", () => this.drawFpsCounter());
     } catch (error) {
       this.logDrawError("frame", error);
     } finally {
       ctx.restore();
     }
+  }
+
+  drawFpsCounter() {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const fps = window.__debug?.fps;
+    if (fps == null) return;
+    const fpsVal = Math.round(fps);
+    const x = (ctx.canvas?.width ?? 1024) - 70;
+    const y = (ctx.canvas?.height ?? 768) - 16;
+    ctx.save();
+    ctx.font = "bold 13px monospace";
+    ctx.textAlign = "right";
+    ctx.globalAlpha = 0.6;
+    const color = fpsVal >= 55 ? "#00ff88" : fpsVal >= 40 ? "#ffcc00" : "#ff3333";
+    ctx.fillStyle = color;
+    ctx.fillText(fpsVal + " FPS", x, y);
+    ctx.restore();
   }
 
   logDrawError(label, error) {

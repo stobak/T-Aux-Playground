@@ -66,7 +66,7 @@ export class ParticleSystem {
   constructor(options = {}) {
     this.width = options.width ?? 1024;
     this.height = options.height ?? 768;
-    this.maxParticles = options.maxParticles ?? 700;
+    this.maxParticles = options.maxParticles ?? 350;
     this.particles = [];
   }
 
@@ -157,7 +157,7 @@ export class ParticleSystem {
   }
 
   spawnExplosion(x = 0, y = 0, options = {}) {
-    const count = options.count ?? 50;
+    const count = options.count ?? 35;
     const speed = options.speed ?? 380;
     const radius = options.radius ?? 0;
     const colors = resolveEffectColors(
@@ -187,7 +187,7 @@ export class ParticleSystem {
           grow: randomBetween(-2.4, -0.8),
           life,
           maxLife: life,
-          drag: 0.93,
+          drag: 0.90,
           color,
           glowColor: color,
           glow: randomBetween(16, 32),
