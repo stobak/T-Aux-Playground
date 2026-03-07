@@ -169,7 +169,9 @@ export class Renderer {
     this._vignetteGradient = null;
     this._gradientWidth = 0;
     this._gradientHeight = 0;
-    this.ctx.imageSmoothingEnabled = true;
+    if (this.ctx) {
+      this.ctx.imageSmoothingEnabled = true;
+    }
   }
 
   resize(width = this.canvas.width, height = this.canvas.height) {
