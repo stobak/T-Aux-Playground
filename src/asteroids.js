@@ -93,6 +93,7 @@ export class Asteroid extends Entity {
   constructor(x, y, size = ASTEROID_SIZES.LARGE, options = {}) {
     const config = ASTEROID_CONFIG[size] ?? ASTEROID_CONFIG.large;
     const health = options.health ?? config.health;
+    const speedMultiplier = options.speedMultiplier ?? 1;
 
     super(x, y, config.radius);
 
@@ -108,8 +109,8 @@ export class Asteroid extends Entity {
       this.radius,
       options.vertexCount ?? randomInt(config.vertexMin, config.vertexMax)
     );
-    this.vx = options.vx ?? velocity.vx;
-    this.vy = options.vy ?? velocity.vy;
+    this.vx = (options.vx ?? velocity.vx) * speedMultiplier;
+    this.vy = (options.vy ?? velocity.vy) * speedMultiplier;
   }
 
   update(dt) {

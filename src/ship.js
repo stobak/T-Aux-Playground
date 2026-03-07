@@ -89,6 +89,16 @@ export class Ship extends Entity {
     this.clampVelocity();
     super.update(dt);
 
+    if (!this.thrusting) {
+      this.vx *= 0.985;
+      this.vy *= 0.985;
+
+      if (Math.hypot(this.vx, this.vy) < 5) {
+        this.vx = 0;
+        this.vy = 0;
+      }
+    }
+
     if (controls.shoot) {
       spawnedBullets.push(...this.shoot());
     }

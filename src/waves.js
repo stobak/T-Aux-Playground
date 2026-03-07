@@ -86,6 +86,7 @@ export class WaveManager {
 
   createWaveAsteroids(gameState, waveNumber = this.wave + 1) {
     const count = waveNumber + 2;
+    const speedMultiplier = Math.min(2.0, 1 + ((waveNumber - 1) * 0.08));
     const asteroids = [];
 
     for (let index = 0; index < count; index += 1) {
@@ -97,7 +98,8 @@ export class WaveManager {
         ASTEROID_SIZES.LARGE,
         {
           vx: spawn.vx,
-          vy: spawn.vy
+          vy: spawn.vy,
+          speedMultiplier,
         }
       ));
     }

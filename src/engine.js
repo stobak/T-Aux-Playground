@@ -59,7 +59,11 @@ export class GameEngine {
       crystals: [],
       particles: [],
       score: 0,
+      highScore: 0,
       wave: 1,
+      combo: 0,
+      comboTimer: 0,
+      maxCombo: 0,
       crystalsHeld: 0,
       shield: 0,
       maxShield: 0,
@@ -78,8 +82,29 @@ export class GameEngine {
     this.stepFrame = this.stepFrame.bind(this);
   }
 
+  reportLoopError(scope, error) {
+    console.error(`[AsteroidMiner] ${scope} error:`, error);
+  }
+
+  runSafely(scope, callback, fallback = undefined) {
+    try {
+      return callback();
+    } catch (error) {
+      this.reportLoopError(scope, error);
+      return fallback;
+    }
+  }
+
   setState(partialState = {}) {
+    const restartingGame = this.state.gameOver === true && partialState.gameOver === false;
+
     this.state = { ...this.state, ...partialState };
+
+    if (restartingGame) {
+      this.state.combo = partialState.combo ?? 0;
+      this.state.comboTimer = partialState.comboTimer ?? 0;
+      this.state.maxCombo = partialState.maxCombo ?? 0;
+    }
 
     if (this.state.ship) {
       this.state.shield = this.state.ship.shield;
@@ -123,8 +148,10 @@ export class GameEngine {
   }
 
   step(dt = this.fixedTimeStep) {
-    this.update(dt);
-    this.render(0);
+    this.runSafely("GameEngine.step", () => {
+      this.update(dt);
+      this.render(0);
+    });
   }
 
   stepFrame(timestamp) {
@@ -132,73 +159,85 @@ export class GameEngine {
       return;
     }
 
-    const elapsedSeconds = Math.min(
-      (timestamp - this.lastTimestamp) / 1000,
-      this.maxFrameTime,
-    );
+    this.runSafely("GameEngine.stepFrame", () => {
+      const elapsedSeconds = Math.min(
+        (timestamp - this.lastTimestamp) / 1000,
+        this.maxFrameTime,
+      );
 
-    this.lastTimestamp = timestamp;
-    this.accumulator += elapsedSeconds;
+      this.lastTimestamp = timestamp;
+      this.accumulator += elapsedSeconds;
 
-    while (this.accumulator >= this.fixedTimeStep) {
-      this.update(this.fixedTimeStep);
-      this.accumulator -= this.fixedTimeStep;
-    }
+      while (this.accumulator >= this.fixedTimeStep) {
+        this.update(this.fixedTimeStep);
+        this.accumulator -= this.fixedTimeStep;
+      }
 
-    const alpha = this.accumulator / this.fixedTimeStep;
-    this.render(alpha);
+      const alpha = this.accumulator / this.fixedTimeStep;
+      this.render(alpha);
+    });
+
     this.rafId = this.requestFrame(this.stepFrame);
   }
 
   update(dt) {
-    const { state } = this;
-    const { ship } = state;
+    this.runSafely("GameEngine.update", () => {
+      const { state } = this;
+      const { ship } = state;
 
-    if (state.gameOver) {
-      return;
-    }
-
-    state.screenWidth = this.width;
-    state.screenHeight = this.height;
-
-    if (ship?.active) {
-      const spawnedBullets = ship.update(dt, this.input, state) ?? [];
-
-      if (spawnedBullets.length > 0) {
-        state.bullets.push(...spawnedBullets);
-        this.emit("bulletFired", { bullets: spawnedBullets, ship });
+      if (state.gameOver) {
+        return;
       }
 
-      this.wrapEntity(ship);
-      state.shield = ship.shield;
-      state.maxShield = ship.stats.shieldMax;
-    }
+      state.screenWidth = this.width;
+      state.screenHeight = this.height;
+      this.updateComboTimer(dt);
 
-    this.updateCollection(state.bullets, dt);
-    this.updateCollection(state.asteroids, dt);
-    this.updateCollection(state.crystals, dt);
-    this.updateCollection(state.particles, dt);
+      if (ship?.active) {
+        const spawnedBullets = this.runSafely(
+          "Ship.update",
+          () => ship.update(dt, this.input, state) ?? [],
+          [],
+        );
 
-    this.handleCollisions();
-    this.pruneInactiveEntities();
+        if (spawnedBullets.length > 0) {
+          state.bullets.push(...spawnedBullets);
+          this.emit("bulletFired", { bullets: spawnedBullets, ship });
+        }
 
-    if (typeof this.waveManager?.check === "function") {
-      this.waveManager.check(state);
-    }
+        this.wrapEntity(ship);
+        state.shield = ship.shield;
+        state.maxShield = ship.stats?.shieldMax ?? state.maxShield;
+      }
 
-    if (!state.gameOver && ship && ship.active === false) {
-      state.gameOver = true;
-    }
+      this.updateCollection(state.bullets, dt);
+      this.updateCollection(state.asteroids, dt);
+      this.updateCollection(state.crystals, dt);
+      this.updateCollection(state.particles, dt);
+
+      this.handleCollisions();
+      this.pruneInactiveEntities();
+
+      if (typeof this.waveManager?.check === "function") {
+        this.runSafely("WaveManager.check", () => this.waveManager.check(state));
+      }
+
+      if (!state.gameOver && ship && ship.active === false) {
+        this.setGameOver();
+      }
+    });
   }
 
   render(alpha = 0) {
-    if (typeof this.renderer?.draw === "function") {
-      this.renderer.draw(this.state, alpha);
-    }
+    this.runSafely("GameEngine.render", () => {
+      if (typeof this.renderer?.draw === "function") {
+        this.runSafely("Renderer.draw", () => this.renderer.draw(this.state, alpha));
+      }
 
-    if (typeof this.hud?.update === "function") {
-      this.hud.update(this.state, alpha);
-    }
+      if (typeof this.hud?.update === "function") {
+        this.runSafely("Hud.update", () => this.hud.update(this.state, alpha));
+      }
+    });
   }
 
   updateCollection(collection, dt) {
@@ -207,8 +246,13 @@ export class GameEngine {
         continue;
       }
 
-      if (typeof entity.update === "function") entity.update(dt, this.state);
-      this.wrapEntity(entity);
+      this.runSafely(`Entity.update.${entity.constructor?.name ?? "Unknown"}`, () => {
+        if (typeof entity.update === "function") {
+          entity.update(dt, this.state);
+        }
+
+        this.wrapEntity(entity);
+      });
     }
   }
 
@@ -230,6 +274,22 @@ export class GameEngine {
     } else if (entity.y > this.height + radius) {
       entity.y = -radius;
     }
+  }
+
+  updateComboTimer(dt) {
+    if (this.state.comboTimer > 0) {
+      this.state.comboTimer = Math.max(0, this.state.comboTimer - dt);
+    }
+
+    if (this.state.comboTimer <= 0) {
+      this.state.combo = 0;
+      this.state.comboTimer = 0;
+    }
+  }
+
+  setGameOver() {
+    this.state.highScore = Math.max(this.state.highScore ?? 0, this.state.score ?? 0);
+    this.state.gameOver = true;
   }
 
   handleCollisions() {
@@ -264,7 +324,13 @@ export class GameEngine {
         }
 
         if (destroyed) {
-          this.state.score += ASTEROID_SCORE_VALUES[asteroid.size] ?? 0;
+          this.state.combo += 1;
+          this.state.comboTimer = 2.0;
+          this.state.maxCombo = Math.max(this.state.maxCombo ?? 0, this.state.combo);
+
+          const multiplier = Math.min(4, 1 + Math.floor(this.state.combo / 3));
+          const scoreValue = ASTEROID_SCORE_VALUES[asteroid.size] ?? 0;
+          this.state.score += scoreValue * multiplier;
         }
 
         this.emit("asteroidHit", { asteroid, bullet });
@@ -282,14 +348,17 @@ export class GameEngine {
           continue;
         }
 
-        const damage = asteroid.contactDamage ?? asteroid.damage ?? 10;
+        const damage = typeof asteroid.contactDamage === "number"
+          ? asteroid.contactDamage
+          : (typeof asteroid.damage === "number" ? asteroid.damage : 10);
         ship.takeDamage(damage);
         this.state.shield = ship.shield;
 
         this.emit("shipHit", { ship, asteroid, damage });
 
         if (!ship.active) {
-          this.state.gameOver = true;
+          this.emit("shipDeath", { ship, asteroid, damage, x: ship.x, y: ship.y });
+          this.setGameOver();
           return;
         }
       }
@@ -330,11 +399,11 @@ export class GameEngine {
     };
 
     if (typeof this.audioManager?.play === "function") {
-      this.audioManager.play(type, event);
+      this.runSafely(`AudioManager.play.${type}`, () => this.audioManager.play(type, event));
     }
 
     if (typeof this.onEvent === "function") {
-      this.onEvent(event);
+      this.runSafely(`GameEngine.onEvent.${type}`, () => this.onEvent(event));
     }
 
     return event;
