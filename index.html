@@ -911,7 +911,12 @@
             }
 
             if (typeof renderer.addGridRipple === "function") {
-              renderer.addGridRipple(asteroid.x, asteroid.y, 30);
+              renderer.addGridRipple(asteroid.x, asteroid.y, 55);
+            }
+
+            if (typeof renderer.flashKill === "function") {
+              const flashIntensity = isLargeAsteroid(asteroid) ? 0.35 : 0.15;
+              renderer.flashKill(flashIntensity, isLargeAsteroid(asteroid) ? 0.15 : 0.08);
             }
 
             if (isLargeAsteroid(asteroid) && typeof engine?.triggerTimeDistortion === "function") {
@@ -930,7 +935,7 @@
             const by = event.bullet?.y ?? event.asteroid?.y ?? 0;
 
             if (typeof particles.spawnExplosion === "function") {
-              particles.spawnExplosion(bx, by, { count: 6, radius: 3, speed: 120 });
+              particles.spawnExplosion(bx, by, { count: 14, radius: 5, speed: 220 });
             }
           }
 

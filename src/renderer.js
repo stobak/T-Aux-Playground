@@ -322,7 +322,28 @@ export class Renderer {
     }
   }
 
-  flashDamage(duration = this._damageFlashDuration) {
+  flashKill(intensity = 0.25, duration = 0.12) {
+    this._killFlashTimer = duration;
+    this._killFlashDuration = duration;
+    this._killFlashIntensity = intensity;
+  }
+
+  drawKillFlash() {
+    if (!this._killFlashTimer || this._killFlashTimer <= 0) return;
+    const ctx = this._ctx;
+    if (!ctx) return;
+    try {
+      const t = this._killFlashTimer / (this._killFlashDuration || 0.12);
+      const alpha = t * (this._killFlashIntensity || 0.25);
+      ctx.save();
+      ctx.globalCompositeOperation = "lighter";
+      ctx.fillStyle = "rgba(180,240,255," + alpha + ")";
+      ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+      ctx.restore();
+    } catch (_) { /* ignore */ }
+  }
+
+    flashDamage(duration = this._damageFlashDuration) {
     const nextDuration = isFiniteNumber(duration) ? Math.max(0, duration) : this._damageFlashDuration;
     if (nextDuration <= 0) {
       return;
@@ -335,6 +356,7 @@ export class Renderer {
 
   updateDamageFlash(dt, ship) {
     this._damageFlashTimer = Math.max(0, this._damageFlashTimer - dt);
+    if (this._killFlashTimer > 0) this._killFlashTimer = Math.max(0, this._killFlashTimer - dt);
 
     const shipDamageFlashTimer = Math.max(0, ship?.damageFlashTimer ?? 0);
     if (shipDamageFlashTimer > 0 && shipDamageFlashTimer > this._lastShipDamageFlashTimer + 0.0001) {
@@ -586,6 +608,7 @@ export class Renderer {
     }
     this.safeDraw("hull integrity", () => this.drawHullIntegrity(state));
     this.safeDraw("damage flash", () => this.drawDamageFlash());
+    this.safeDraw("kill flash", () => this.drawKillFlash());
     this.safeDraw("chromatic aberration", () => this.applyChromaticAberration());
     this.safeDraw("scanlines", () => this.drawScanlines());
   }
@@ -1119,7 +1142,7 @@ export class Renderer {
         ctx.strokeStyle = withAlpha(this.palette.primaryCyan, 0.08 + shieldRatio * 0.18);
         ctx.lineWidth = 2.4;
         ctx.shadowColor = this.palette.primaryCyan;
-        ctx.shadowBlur = 16;
+        ctx.shadowBlur = 24;
         ctx.beginPath();
         ctx.arc(0, 0, radius + 6 + Math.sin(this.time * 4) * 1.5, 0, TAU);
         ctx.stroke();

@@ -192,7 +192,7 @@ export class ParticleSystem {
           glowColor: color,
           glow: randomBetween(16, 32),
           shape: Math.random() > 0.45 ? "streak" : "glow",
-          length: randomBetween(6, 16),
+          length: randomBetween(10, 24),
           lineWidth: randomBetween(1.2, 2.8),
           spin: randomBetween(-8, 8),
         })
