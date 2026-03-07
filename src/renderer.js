@@ -24,8 +24,8 @@ const GRID_SPACING = 64;
 const GRID_PULL_RADIUS = 160;
 const GRID_MAX_ENTITIES = 64;
 const GRID_MAX_RIPPLES = 16;
-const GRID_RIPPLE_AMPLITUDE = 50;
-const GRID_RIPPLE_DURATION = 0.5;
+const GRID_RIPPLE_AMPLITUDE = 70;
+const GRID_RIPPLE_DURATION = 1.0;
 const GRID_RIPPLE_FREQUENCY = 0.08;
 
 const STAR_COUNT = 220;
@@ -277,6 +277,7 @@ class Renderer {
       alpha: false,
       antialias: false,
       premultipliedAlpha: false,
+      preserveDrawingBuffer: false,
     });
 
     this.ctx = null;
@@ -342,6 +343,7 @@ class Renderer {
       blur: null,
       composite: null,
     };
+    this._bloomFailed = false;
     this._pointSizeRange = [1, 64];
 
     if (!this.gl) {
@@ -593,7 +595,7 @@ class Renderer {
         vec2 world = aPosition;
 
         if (uMode == 2) {
-          float influence = 0.08;
+          float influence = 0.15;
           vec2 displaced = world;
 
           for (int index = 0; index < 64; index += 1) {
@@ -608,8 +610,8 @@ class Renderer {
             if (dist < radius) {
               float falloff = 1.0 - smoothstep(0.0, radius, dist);
               vec2 direction = dist > 0.001 ? normalize(delta) : vec2(0.0, -1.0);
-              displaced += direction * falloff * entity.w * 18.0;
-              influence = max(influence, falloff * (0.15 + entity.w * 0.85));
+              displaced += direction * falloff * entity.w * 32.0;
+              influence = max(influence, falloff * (0.25 + entity.w * 0.75));
             }
           }
 
@@ -623,12 +625,12 @@ class Renderer {
             float dist = length(delta);
             float progress = ripple.w;
             if (progress <= 1.0) {
-              float envelope = exp(-progress * 3.2);
+              float envelope = exp(-progress * 2.4);
               float wave = sin(dist * 0.08 - progress * 10.0) * envelope;
-              float range = smoothstep(280.0, 0.0, dist);
+              float range = smoothstep(350.0, 0.0, dist);
               vec2 direction = dist > 0.001 ? normalize(delta) : vec2(1.0, 0.0);
-              displaced += direction * wave * ripple.z * 0.3 * range;
-              influence = max(influence, abs(wave) * range * 0.55);
+              displaced += direction * wave * ripple.z * 0.65 * range;
+              influence = max(influence, abs(wave) * range * 0.85);
             }
           }
 
@@ -670,8 +672,9 @@ class Renderer {
 
       void main() {
         if (vMode == 2) {
-          vec3 color = mix(uGridBase.rgb, uGridAccent.rgb, clamp(vAlpha, 0.0, 1.0));
-          float alpha = clamp(0.06 + vAlpha * 0.24, 0.04, 0.38);
+          float t = clamp(vAlpha * 1.5, 0.0, 1.0);
+          vec3 color = mix(uGridAccent.rgb * 0.35, uGridAccent.rgb, t);
+          float alpha = clamp(0.15 + vAlpha * 0.6, 0.1, 0.75);
           outColor = vec4(color * alpha, alpha);
           return;
         }
@@ -1532,18 +1535,15 @@ class Renderer {
     debug.drawCalls = 0;
     debug.glErrors = this._glErrors;
 
-    // Diagnostic: check GL errors after each pass
-    const gl = this.gl;
-    gl.getError(); // flush stale
     this.renderScenePass(state);
-    let e1 = gl.getError();
-    if (e1) this.logError("scene-pass", new Error("GL 0x" + e1.toString(16)));
-    this.renderBloomPass();
-    let e2 = gl.getError();
-    if (e2) this.logError("bloom-pass", new Error("GL 0x" + e2.toString(16)));
+
+    if (this._bloomFailed) {
+      this._blitSceneToComposite();
+    } else {
+      this.renderBloomPass();
+    }
+
     this.renderPostPass();
-    let e3 = gl.getError();
-    if (e3) this.logError("post-pass", new Error("GL 0x" + e3.toString(16)));
 
     debug.drawCalls = this._drawCalls;
     debug.glErrors = this._glErrors;
@@ -1579,8 +1579,6 @@ class Renderer {
   }
 
   renderBloomPass() {
-    // DIAGNOSTIC: skip bloom to test
-    if (true) { this._skipBloom(); return; }
     const { gl } = this;
     const scene = this._framebuffers.scene;
     const bright = this._framebuffers.bright;
@@ -1594,23 +1592,32 @@ class Renderer {
     this.useProgram(this._bloomProgram);
     gl.bindVertexArray(this._fullScreenVao);
     gl.disable(gl.BLEND);
+    this._currentBlendMode = "";
 
-    // Step 1: Bright extract from scene
+    // Unbind TEXTURE1 to prevent feedback loops — Step 4 of the previous
+    // frame left bright.texture bound on unit 1, which would conflict when
+    // Steps 1/3 draw to the bright FBO.
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+
+    // Step 1: Bright extract from scene → half-res bright FBO
+    gl.bindFramebuffer(gl.FRAMEBUFFER, bright.framebuffer);
+    this.setViewport(bright.width, bright.height);
+    gl.clear(gl.COLOR_BUFFER_BIT);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, scene.texture);
     gl.uniform1i(this._bloomProgram.uniforms.uScene, 0);
     gl.uniform1f(this._bloomProgram.uniforms.uThreshold, 0.7);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, bright.framebuffer);
-    this.setViewport(bright.width, bright.height);
     gl.uniform1i(this._bloomProgram.uniforms.uMode, 0);
     gl.uniform2f(this._bloomProgram.uniforms.uTexel, 1 / bright.width, 1 / bright.height);
     gl.uniform2f(this._bloomProgram.uniforms.uBlurDirection, 1, 0);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
     this.trackDrawCall();
 
-    // Step 2: Horizontal blur
+    // Step 2: Horizontal blur  bright → blur FBO
     gl.bindFramebuffer(gl.FRAMEBUFFER, blur.framebuffer);
     this.setViewport(blur.width, blur.height);
+    gl.clear(gl.COLOR_BUFFER_BIT);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, bright.texture);
     gl.uniform1i(this._bloomProgram.uniforms.uScene, 0);
@@ -1620,20 +1627,23 @@ class Renderer {
     gl.drawArrays(gl.TRIANGLES, 0, 6);
     this.trackDrawCall();
 
-    // Step 3: Vertical blur
+    // Step 3: Vertical blur  blur → bright FBO
     gl.bindFramebuffer(gl.FRAMEBUFFER, bright.framebuffer);
     this.setViewport(bright.width, bright.height);
+    gl.clear(gl.COLOR_BUFFER_BIT);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, blur.texture);
     gl.uniform1i(this._bloomProgram.uniforms.uScene, 0);
     gl.uniform1i(this._bloomProgram.uniforms.uMode, 1);
+    gl.uniform2f(this._bloomProgram.uniforms.uTexel, 1 / bright.width, 1 / bright.height);
     gl.uniform2f(this._bloomProgram.uniforms.uBlurDirection, 0, 1);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
     this.trackDrawCall();
 
-    // Step 4: Composite scene + bloom
+    // Step 4: Composite scene + bloom → composite FBO
     gl.bindFramebuffer(gl.FRAMEBUFFER, composite.framebuffer);
     this.setViewport(composite.width, composite.height);
+    gl.clear(gl.COLOR_BUFFER_BIT);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, scene.texture);
     gl.uniform1i(this._bloomProgram.uniforms.uScene, 0);
@@ -1645,27 +1655,34 @@ class Renderer {
     gl.drawArrays(gl.TRIANGLES, 0, 6);
     this.trackDrawCall();
 
+    // Check for GL errors — fall back to direct blit if bloom fails
+    const bloomError = gl.getError();
+    if (bloomError !== gl.NO_ERROR) {
+      this._bloomFailed = true;
+      this.logError("bloom-pass", new Error(`GL 0x${bloomError.toString(16)}, disabling bloom`));
+    }
+
     gl.enable(gl.BLEND);
     gl.bindVertexArray(null);
   }
 
-
-  _skipBloom() {
+  _blitSceneToComposite() {
     const { gl } = this;
     const scene = this._framebuffers.scene;
     const composite = this._framebuffers.composite;
     if (!scene || !composite) return;
-    
-    this.useProgram(this._postProgram);
-    gl.bindVertexArray(this._fullScreenVao);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, composite.framebuffer);
-    this.setViewport(composite.width, composite.height);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, scene.texture);
-    if (this._postProgram.uniforms.uScene != null)
-      gl.uniform1i(this._postProgram.uniforms.uScene, 0);
-    gl.drawArrays(gl.TRIANGLES, 0, 6);
-    gl.bindVertexArray(null);
+
+    // WebGL 2 blit: direct GPU copy, no shaders needed
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, scene.framebuffer);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, composite.framebuffer);
+    gl.blitFramebuffer(
+      0, 0, scene.width, scene.height,
+      0, 0, composite.width, composite.height,
+      gl.COLOR_BUFFER_BIT,
+      gl.NEAREST
+    );
+    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+    gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
   }
 
   renderPostPass() {
@@ -1692,6 +1709,7 @@ class Renderer {
     this.setViewport(this.width, this.height);
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.disable(gl.BLEND);
+    this._currentBlendMode = "";
 
     this.useProgram(this._postProgram);
     gl.bindVertexArray(this._fullScreenVao);
@@ -1705,6 +1723,7 @@ class Renderer {
     gl.uniform1f(this._postProgram.uniforms.uKillFlash, killFlash);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
     this.trackDrawCall();
+    gl.bindVertexArray(null);
   }
 
   drawStarfield() {
@@ -1715,9 +1734,9 @@ class Renderer {
     gl.uniform2f(this._backgroundProgram.uniforms.uResolution, this.width, this.height);
     gl.uniform2fv(this._backgroundProgram.uniforms.uBackgroundOffset, this._backgroundOffset);
     gl.uniform1i(this._backgroundProgram.uniforms.uEntityCount, 0);
-    gl.uniform4fv(this._backgroundProgram.uniforms.uEntityData, new Float32Array(GRID_MAX_ENTITIES * 4));
+    gl.uniform4fv(this._backgroundProgram.uniforms.uEntityData, this._gridEntityData);
     gl.uniform1i(this._backgroundProgram.uniforms.uRippleCount, 0);
-    gl.uniform4fv(this._backgroundProgram.uniforms.uRippleData, new Float32Array(GRID_MAX_RIPPLES * 4));
+    gl.uniform4fv(this._backgroundProgram.uniforms.uRippleData, this._gridRippleData);
     gl.uniform1f(this._backgroundProgram.uniforms.uTime, this.time);
     gl.uniform4fv(this._backgroundProgram.uniforms.uColorA, this.paletteFloat.textLow);
     gl.uniform4fv(this._backgroundProgram.uniforms.uColorB, this.paletteFloat.textHigh);

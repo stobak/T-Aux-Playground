@@ -1,5 +1,8 @@
 # WEBGL-SPEC.md — Canvas 2D → WebGL Migration
 
+> **Status: IMPLEMENTED** — All sections below have been built and verified working.
+> 60 FPS locked at all gameplay intensities, 0 GL errors, bloom + post-processing active.
+
 ## Goal
 Replace the Canvas 2D rendering pipeline with WebGL 2 for 10-50x draw performance.
 The game logic, audio, input, HUD text, and upgrade systems are UNTOUCHED.

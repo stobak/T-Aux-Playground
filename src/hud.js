@@ -485,6 +485,9 @@ export class HUD {
       return;
     }
 
+    // Clear entire HUD canvas to transparent so the WebGL game canvas shows through
+    ctx.clearRect(0, 0, this.width, this.height);
+
     ctx.save();
     try {
       this.safeDraw("top stats", () => this.drawTopStats(gameState));
