@@ -998,6 +998,10 @@
           onEvent: onGameEvent,
         });
 
+        // Debug: expose engine and upgrade system
+        window.__engine = engine;
+        window.__upgradeSystem = upgradeSystem;
+
         if (typeof audio.startMusic === "function") {
           audio.startMusic();
         }
@@ -1482,5 +1486,184 @@
         return wrapped < 0 ? wrapped + max : wrapped;
       }
     </script>
+
+    <!-- DEBUG PANEL (toggle with backtick `) -->
+    <div id="debug-panel" style="display:none; position:fixed; top:10px; left:10px; z-index:99999;
+      background:rgba(0,0,0,0.92); border:1px solid #00F0FF; border-radius:8px; padding:16px;
+      font-family:monospace; font-size:13px; color:#F0F9FF; min-width:280px; max-height:90vh; overflow-y:auto;">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+        <span style="color:#00F0FF; font-weight:bold; font-size:15px;">⚙ DEBUG PANEL</span>
+        <span style="color:#6B8BA4; font-size:11px;">` to toggle</span>
+      </div>
+
+      <div style="margin-bottom:10px; border-bottom:1px solid #1A2B3C; padding-bottom:8px;">
+        <div style="color:#FFD700; margin-bottom:6px; font-weight:bold;">RESOURCES</div>
+        <button class="dbtn" onclick="window.__dbg.addCrystals(50)">+50 Crystals</button>
+        <button class="dbtn" onclick="window.__dbg.addCrystals(500)">+500 Crystals</button>
+        <button class="dbtn" onclick="window.__dbg.addBombs(5)">+5 Bombs</button>
+        <button class="dbtn" onclick="window.__dbg.setHull(100)">Full Hull</button>
+        <button class="dbtn" onclick="window.__dbg.setHull(10)">Hull → 10%</button>
+      </div>
+
+      <div style="margin-bottom:10px; border-bottom:1px solid #1A2B3C; padding-bottom:8px;">
+        <div style="color:#FFD700; margin-bottom:6px; font-weight:bold;">SHIP STATS</div>
+        <button class="dbtn" onclick="window.__dbg.upgrade('fire_rate_plus')">⚡ Fire Rate+</button>
+        <button class="dbtn" onclick="window.__dbg.upgrade('speed_plus')">🚀 Speed+</button>
+        <button class="dbtn" onclick="window.__dbg.upgrade('multi_shot')">🔫 Multi-Shot+</button>
+        <button class="dbtn" onclick="window.__dbg.upgrade('shield_plus')">🛡 Shield+</button>
+        <button class="dbtn" onclick="window.__dbg.upgrade('hull_plating')">🪖 Hull Plating+</button>
+        <button class="dbtn" onclick="window.__dbg.upgrade('magnet')">🧲 Magnet+</button>
+        <button class="dbtn" onclick="window.__dbg.upgrade('bomb_restock')">💣 +1 Bomb</button>
+        <button class="dbtn" onclick="window.__dbg.maxAll()">👑 MAX ALL</button>
+      </div>
+
+      <div style="margin-bottom:10px; border-bottom:1px solid #1A2B3C; padding-bottom:8px;">
+        <div style="color:#FFD700; margin-bottom:6px; font-weight:bold;">WAVES</div>
+        <button class="dbtn" onclick="window.__dbg.clearWave()">💥 Kill All Asteroids</button>
+        <button class="dbtn" onclick="window.__dbg.skipToWave(4)">Skip → Wave 4</button>
+        <button class="dbtn" onclick="window.__dbg.skipToWave(7)">Skip → Wave 7 (Mines)</button>
+        <button class="dbtn" onclick="window.__dbg.skipToWave(10)">Skip → Wave 10 (Boss)</button>
+        <button class="dbtn" onclick="window.__dbg.spawnAsteroids(10)">+10 Asteroids</button>
+        <button class="dbtn" onclick="window.__dbg.spawnAsteroids(30)">+30 Asteroids</button>
+      </div>
+
+      <div style="margin-bottom:10px; border-bottom:1px solid #1A2B3C; padding-bottom:8px;">
+        <div style="color:#FFD700; margin-bottom:6px; font-weight:bold;">TOGGLES</div>
+        <button class="dbtn" onclick="window.__dbg.godMode()">😇 God Mode</button>
+        <button class="dbtn" onclick="window.__dbg.bulletHell()">🔥 Bullet Hell (0.05s fire)</button>
+      </div>
+
+      <div id="debug-stats" style="color:#6B8BA4; font-size:11px; line-height:1.6;"></div>
+    </div>
+
+    <style>
+      .dbtn {
+        background: #1A2B3C; color: #F0F9FF; border: 1px solid #2A3B4C; border-radius: 4px;
+        padding: 4px 10px; margin: 2px; cursor: pointer; font-family: monospace; font-size: 12px;
+        transition: background 0.15s;
+      }
+      .dbtn:hover { background: #2A4B5C; border-color: #00F0FF; }
+      .dbtn:active { background: #00F0FF; color: #020408; }
+    </style>
+
+    <script>
+      (function() {
+        const panel = document.getElementById("debug-panel");
+        const statsEl = document.getElementById("debug-stats");
+
+        window.addEventListener("keydown", (e) => {
+          if (e.key === "`" || e.code === "Backquote") {
+            e.preventDefault();
+            e.stopPropagation();
+            panel.style.display = panel.style.display === "none" ? "block" : "none";
+          }
+        }, true);
+
+        function getEngine() { return window.__engine || null; }
+        function getShip() { return getEngine()?.state?.ship || null; }
+        function getUpgradeSystem() { return window.__upgradeSystem || null; }
+
+        window.__dbg = {
+          addCrystals(n) {
+            const eng = getEngine();
+            if (eng?.state) { eng.state.crystalsHeld = (eng.state.crystalsHeld || 0) + n; eng.state.crystalsBanked = (eng.state.crystalsBanked || 0) + n; }
+          },
+          addBombs(n) {
+            const eng = getEngine();
+            if (eng?.state) eng.state.bombs = (eng.state.bombs || 0) + n;
+          },
+          setHull(pct) {
+            const eng = getEngine();
+            if (eng?.state) { eng.state.hull = pct; eng.state.maxHull = Math.max(eng.state.maxHull || 100, pct); }
+          },
+          upgrade(id) {
+            const ship = getShip();
+            const sys = getUpgradeSystem();
+            if (ship && sys) { sys.applyUpgrade(id, ship.stats); }
+            else if (ship) {
+              // Fallback: apply directly
+              const upgrades = { fire_rate_plus: () => { ship.stats.fireRate = Math.max(0.04, ship.stats.fireRate * 0.88); ship.stats.bulletSpeed += 40; },
+                speed_plus: () => { ship.stats.speed += 40; ship.stats.rotationSpeed += 0.4; },
+                multi_shot: () => { ship.stats.multiShot = Math.min(8, (ship.stats.multiShot || 1) + 1); },
+                shield_plus: () => { ship.stats.shieldMax += 25; ship.shield = ship.stats.shieldMax; },
+                hull_plating: () => { ship.stats.damageReduction = Math.min(0.6, (ship.stats.damageReduction || 0) + 0.15); },
+                magnet: () => { ship.stats.magnetRange = (ship.stats.magnetRange || 0) + 90; },
+                bomb_restock: () => { const e = getEngine(); if (e?.state) e.state.bombs = (e.state.bombs || 0) + 1; }
+              };
+              if (upgrades[id]) upgrades[id]();
+            }
+          },
+          maxAll() {
+            for (let i = 0; i < 5; i++) { this.upgrade('fire_rate_plus'); this.upgrade('speed_plus'); this.upgrade('multi_shot'); }
+            for (let i = 0; i < 3; i++) { this.upgrade('shield_plus'); this.upgrade('hull_plating'); this.upgrade('magnet'); }
+            this.addBombs(10); this.addCrystals(999); this.setHull(100);
+          },
+          clearWave() {
+            const eng = getEngine();
+            if (eng?.state?.asteroids) eng.state.asteroids.forEach(a => { if (a) a.active = false; });
+          },
+          skipToWave(n) {
+            const eng = getEngine();
+            if (eng?.state) { eng.state.wave = n; this.clearWave(); }
+          },
+          spawnAsteroids(n) {
+            const eng = getEngine();
+            if (!eng?.state) return;
+            for (let i = 0; i < n; i++) {
+              const edge = Math.random() < 0.5;
+              const x = edge ? (Math.random() < 0.5 ? -30 : 1054) : Math.random() * 1024;
+              const y = edge ? Math.random() * 768 : (Math.random() < 0.5 ? -30 : 798);
+              const a = { x, y, vx: (Math.random()-0.5)*80, vy: (Math.random()-0.5)*80, radius: 28, size: "large", active: true, hp: 3, vertices: 7 };
+              eng.state.asteroids.push(a);
+            }
+          },
+          godMode() {
+            const ship = getShip();
+            if (ship) { ship.stats.damageReduction = 1.0; ship.shield = 99999; }
+            const eng = getEngine();
+            if (eng?.state) eng.state.hull = 100;
+          },
+          bulletHell() {
+            const ship = getShip();
+            if (ship) { ship.stats.fireRate = 0.05; ship.stats.bulletSpeed = 900; ship.stats.multiShot = 4; }
+          }
+        };
+
+        // Expose engine/upgrade refs for debug panel
+        // These get set once the game starts
+        const origRAF = window.requestAnimationFrame;
+        let hooked = false;
+        window.requestAnimationFrame = function(cb) {
+          if (!hooked) {
+            hooked = true;
+            setTimeout(() => {
+              // Try to find engine on window or through debug
+              if (window.__debug?.state) {
+                // Already available
+              }
+            }, 2000);
+          }
+          return origRAF.call(window, cb);
+        };
+
+        // Update stats display
+        setInterval(() => {
+          if (panel.style.display === "none") return;
+          const d = window.__debug;
+          const ship = d?.state?.ship || getShip();
+          if (!d || !ship) { statsEl.textContent = "Waiting for game..."; return; }
+          statsEl.innerHTML = [
+            "FPS: " + Math.round(d.fps || 0),
+            "Score: " + Math.round(d.score || 0) + " | Wave: " + (d.wave || 0),
+            "Hull: " + (d.hull ?? "?") + "% | Shield: " + Math.round(ship.shield || 0),
+            "Speed: " + ship.stats?.speed + " | FireRate: " + (ship.stats?.fireRate?.toFixed(3)),
+            "BulletSpd: " + ship.stats?.bulletSpeed + " | Multi: " + (ship.stats?.multiShot || 1),
+            "Magnet: " + (ship.stats?.magnetRange || 0) + " | DmgReduce: " + ((ship.stats?.damageReduction || 0)*100).toFixed(0) + "%",
+            "Asteroids: " + (d.asteroids || 0) + " | Bullets: " + (d.bullets || 0),
+          ].join("<br>");
+        }, 250);
+      })();
+    </script>
+
   </body>
 </html>
