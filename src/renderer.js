@@ -354,6 +354,47 @@ export class Renderer {
     this._shieldPulseTimer = Math.max(this._shieldPulseTimer, nextDuration);
   }
 
+  applyChromaticAberration() {
+    if (this._chromaticAberrationTimer <= 0) return;
+    const ctx = this._ctx;
+    if (!ctx) return;
+    const t = this._chromaticAberrationTimer / this._chromaticAberrationDuration;
+    const offset = Math.round(4 * t);
+    if (offset < 1) return;
+    try {
+      const w = ctx.canvas.width;
+      const h = ctx.canvas.height;
+      const imageData = ctx.getImageData(0, 0, w, h);
+      const data = imageData.data;
+      const copy = new Uint8ClampedArray(data);
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const i = (y * w + x) * 4;
+          const rSrc = Math.min(w - 1, x + offset);
+          data[i] = copy[(y * w + rSrc) * 4];
+          const bSrc = Math.max(0, x - offset);
+          data[i + 2] = copy[(y * w + bSrc) * 4 + 2];
+        }
+      }
+      ctx.putImageData(imageData, 0, 0);
+    } catch (_) { /* ignore */ }
+  }
+
+  drawScanlines() {
+    const ctx = this._ctx;
+    if (!ctx) return;
+    try {
+      ctx.save();
+      ctx.fillStyle = "rgba(0,0,0,0.05)";
+      const h = ctx.canvas.height;
+      const w = ctx.canvas.width;
+      for (let y = 0; y < h; y += 3) {
+        ctx.fillRect(0, y, w, 1);
+      }
+      ctx.restore();
+    } catch (_) { /* ignore */ }
+  }
+
   triggerChromaticAberration(duration = this._chromaticAberrationDuration) {
     const nextDuration = isFiniteNumber(duration) ? Math.max(0, duration) : this._chromaticAberrationDuration;
     if (nextDuration <= 0) {
