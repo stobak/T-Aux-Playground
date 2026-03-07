@@ -1,0 +1,534 @@
+const TAU = Math.PI * 2;
+
+const DEFAULT_PALETTE = {
+  background: "#050816",
+  backgroundAccent: "#0d1531",
+  cyan: "#00ffff",
+  cyanSoft: "#7df9ff",
+  gold: "#ffd700",
+  goldSoft: "#fff0a8",
+  asteroid: "#7a8eaa",
+  asteroidFill: "rgba(90, 110, 145, 0.18)",
+  explosion: "#ff6633",
+  explosionSoft: "#ffd166",
+};
+
+function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
+function wrap(value, size) {
+  const wrapped = value % size;
+  return wrapped < 0 ? wrapped + size : wrapped;
+}
+
+function magnitude(vx = 0, vy = 0) {
+  return Math.hypot(vx, vy);
+}
+
+function randomBetween(min, max) {
+  return min + Math.random() * (max - min);
+}
+
+function isFiniteNumber(value) {
+  return Number.isFinite(value);
+}
+
+function normalizeRotation(rotation = 0) {
+  return isFiniteNumber(rotation) ? rotation : 0;
+}
+
+function getThrustIntensity(ship) {
+  if (!ship) {
+    return 0;
+  }
+
+  const booleanFlags = ["thrusting", "isThrusting", "accelerating", "engineOn"];
+  for (const key of booleanFlags) {
+    if (ship[key]) {
+      return 1;
+    }
+  }
+
+  const numericFields = ["thrust", "thrustPower", "throttle", "engineLevel"];
+  for (const key of numericFields) {
+    if (isFiniteNumber(ship[key]) && ship[key] > 0) {
+      return clamp(ship[key], 0, 1);
+    }
+  }
+
+  if (ship.ax || ship.ay) {
+    return clamp(magnitude(ship.ax, ship.ay) / 300, 0.25, 1);
+  }
+
+  return 0;
+}
+
+function drawDiamond(ctx, size) {
+  ctx.beginPath();
+  ctx.moveTo(0, -size);
+  ctx.lineTo(size * 0.8, 0);
+  ctx.lineTo(0, size);
+  ctx.lineTo(-size * 0.8, 0);
+  ctx.closePath();
+}
+
+export class Renderer {
+  constructor(canvas, options = {}) {
+    if (!canvas) {
+      throw new Error("Renderer requires a canvas element.");
+    }
+
+    this.canvas = canvas;
+    this.ctx = canvas.getContext("2d");
+    this.palette = { ...DEFAULT_PALETTE, ...options.palette };
+    this.width = options.width ?? canvas.width ?? 1024;
+    this.height = options.height ?? canvas.height ?? 768;
+    this.canvas.width = this.width;
+    this.canvas.height = this.height;
+    this.time = 0;
+    this.starLayers = this.createStarLayers(options.starDensity);
+    this.asteroidShapes = new WeakMap();
+    this.ctx.imageSmoothingEnabled = true;
+  }
+
+  resize(width = this.canvas.width, height = this.canvas.height) {
+    this.width = width;
+    this.height = height;
+    this.canvas.width = width;
+    this.canvas.height = height;
+    this.starLayers = this.createStarLayers();
+  }
+
+  getContext() {
+    return this.ctx;
+  }
+
+  createStarLayers(starDensity = 1) {
+    const layerSpecs = [
+      { count: Math.round(70 * starDensity), size: [0.8, 1.5], alpha: [0.18, 0.4], parallax: 0.06, drift: 1.5 },
+      { count: Math.round(45 * starDensity), size: [1.2, 2.1], alpha: [0.28, 0.6], parallax: 0.12, drift: 4 },
+      { count: Math.round(25 * starDensity), size: [1.8, 3.2], alpha: [0.4, 0.9], parallax: 0.22, drift: 7 },
+    ];
+
+    return layerSpecs.map((spec, layerIndex) => ({
+      ...spec,
+      stars: Array.from({ length: spec.count }, () => ({
+        x: Math.random() * this.width,
+        y: Math.random() * this.height,
+        size: randomBetween(spec.size[0], spec.size[1]),
+        alpha: randomBetween(spec.alpha[0], spec.alpha[1]),
+        twinkle: randomBetween(0.8, 2.5),
+        phase: Math.random() * TAU,
+        hue: layerIndex === 2 && Math.random() > 0.6 ? this.palette.goldSoft : this.palette.cyanSoft,
+      })),
+    }));
+  }
+
+  draw(gameState = {}, dt = 1 / 60) {
+    this.time += isFiniteNumber(dt) && dt > 0 ? dt : 1 / 60;
+    const state = this.normalizeState(gameState);
+
+    this.drawBackground(state);
+    this.drawParticles(state.particles);
+    this.drawAsteroids(state.asteroids);
+    this.drawCrystals(state.crystals);
+    this.drawBullets(state.bullets);
+    this.drawShip(state.ship, state);
+
+    if (state.bannerText) {
+      this.drawBanner(state.bannerText);
+    }
+  }
+
+  normalizeState(gameState) {
+    return {
+      bullets: Array.isArray(gameState.bullets) ? gameState.bullets : [],
+      asteroids: Array.isArray(gameState.asteroids) ? gameState.asteroids : [],
+      crystals: Array.isArray(gameState.crystals) ? gameState.crystals : [],
+      particles: Array.isArray(gameState.particles) ? gameState.particles : [],
+      screenWidth: gameState.screenWidth ?? this.width,
+      screenHeight: gameState.screenHeight ?? this.height,
+      ship: gameState.ship ?? null,
+      bannerText: gameState.bannerText ?? gameState.waveMessage ?? "",
+      shield: gameState.shield ?? 0,
+      maxShield: gameState.maxShield ?? 100,
+    };
+  }
+
+  drawBackground(gameState) {
+    const { ctx } = this;
+    const ship = gameState.ship;
+    const shipX = ship?.x ?? this.width * 0.5;
+    const shipY = ship?.y ?? this.height * 0.5;
+
+    const gradient = ctx.createLinearGradient(0, 0, this.width, this.height);
+    gradient.addColorStop(0, this.palette.background);
+    gradient.addColorStop(0.55, this.palette.backgroundAccent);
+    gradient.addColorStop(1, "#02040d");
+    ctx.fillStyle = gradient;
+    ctx.fillRect(0, 0, this.width, this.height);
+
+    this.drawNebula(shipX, shipY);
+    this.drawStarLayers(shipX, shipY);
+
+    const vignette = ctx.createRadialGradient(
+      this.width * 0.5,
+      this.height * 0.5,
+      Math.min(this.width, this.height) * 0.15,
+      this.width * 0.5,
+      this.height * 0.5,
+      Math.max(this.width, this.height) * 0.7
+    );
+    vignette.addColorStop(0, "rgba(0, 0, 0, 0)");
+    vignette.addColorStop(1, "rgba(0, 0, 0, 0.45)");
+    ctx.fillStyle = vignette;
+    ctx.fillRect(0, 0, this.width, this.height);
+  }
+
+  drawNebula(shipX, shipY) {
+    const { ctx } = this;
+    const nebulae = [
+      {
+        x: this.width * 0.23 - shipX * 0.018,
+        y: this.height * 0.28 - shipY * 0.014,
+        radius: 220,
+        color: "rgba(0, 255, 255, 0.07)",
+      },
+      {
+        x: this.width * 0.78 - shipX * 0.03,
+        y: this.height * 0.65 - shipY * 0.02,
+        radius: 280,
+        color: "rgba(255, 163, 102, 0.08)",
+      },
+      {
+        x: this.width * 0.58 - shipX * 0.012,
+        y: this.height * 0.16 - shipY * 0.01,
+        radius: 180,
+        color: "rgba(92, 124, 250, 0.08)",
+      },
+    ];
+
+    ctx.save();
+    ctx.globalCompositeOperation = "screen";
+
+    for (const nebula of nebulae) {
+      const gradient = ctx.createRadialGradient(nebula.x, nebula.y, 0, nebula.x, nebula.y, nebula.radius);
+      gradient.addColorStop(0, nebula.color);
+      gradient.addColorStop(1, "rgba(0, 0, 0, 0)");
+      ctx.fillStyle = gradient;
+      ctx.beginPath();
+      ctx.arc(nebula.x, nebula.y, nebula.radius, 0, TAU);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  drawStarLayers(shipX, shipY) {
+    const { ctx } = this;
+    ctx.save();
+
+    for (const layer of this.starLayers) {
+      for (const star of layer.stars) {
+        const x = wrap(star.x - shipX * layer.parallax + this.time * layer.drift, this.width);
+        const y = wrap(star.y - shipY * layer.parallax * 0.75, this.height);
+        const alpha = star.alpha * (0.7 + Math.sin(this.time * star.twinkle + star.phase) * 0.3);
+
+        ctx.globalAlpha = alpha;
+        ctx.shadowBlur = layer.size[1] * 4;
+        ctx.shadowColor = star.hue;
+        ctx.fillStyle = star.hue;
+        ctx.beginPath();
+        ctx.arc(x, y, star.size, 0, TAU);
+        ctx.fill();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  drawShip(ship, gameState) {
+    if (!ship || ship.active === false) {
+      return;
+    }
+
+    const { ctx } = this;
+    const radius = ship.radius ?? 16;
+    const thrustIntensity = getThrustIntensity(ship);
+
+    ctx.save();
+    ctx.translate(ship.x ?? this.width * 0.5, ship.y ?? this.height * 0.5);
+    ctx.rotate(normalizeRotation(ship.rotation));
+
+    if (thrustIntensity > 0) {
+      const flameLength = radius * (1.2 + 0.45 * Math.sin(this.time * 34)) * thrustIntensity;
+      ctx.fillStyle = "rgba(255, 136, 68, 0.85)";
+      ctx.shadowColor = this.palette.explosion;
+      ctx.shadowBlur = 18;
+      ctx.beginPath();
+      ctx.moveTo(-radius * 1.05, 0);
+      ctx.lineTo(-radius * 0.35, radius * 0.4);
+      ctx.lineTo(-radius - flameLength, 0);
+      ctx.lineTo(-radius * 0.35, -radius * 0.4);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.fillStyle = "rgba(255, 244, 179, 0.9)";
+      ctx.beginPath();
+      ctx.moveTo(-radius * 0.85, 0);
+      ctx.lineTo(-radius * 0.25, radius * 0.22);
+      ctx.lineTo(-radius * 0.75 - flameLength * 0.65, 0);
+      ctx.lineTo(-radius * 0.25, -radius * 0.22);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    ctx.shadowColor = this.palette.cyan;
+    ctx.shadowBlur = 22;
+    ctx.fillStyle = "rgba(0, 255, 255, 0.12)";
+    ctx.strokeStyle = this.palette.cyan;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(radius * 1.25, 0);
+    ctx.lineTo(-radius * 0.8, radius * 0.78);
+    ctx.lineTo(-radius * 0.34, 0);
+    ctx.lineTo(-radius * 0.8, -radius * 0.78);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = this.palette.cyanSoft;
+    ctx.beginPath();
+    ctx.moveTo(radius * 0.25, 0);
+    ctx.lineTo(-radius * 0.25, radius * 0.28);
+    ctx.lineTo(-radius * 0.25, -radius * 0.28);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.restore();
+
+    const shieldRatio = clamp((gameState.shield ?? 0) / Math.max(1, gameState.maxShield ?? 100), 0, 1);
+    if (shieldRatio > 0.01) {
+      ctx.save();
+      ctx.translate(ship.x ?? this.width * 0.5, ship.y ?? this.height * 0.5);
+      ctx.strokeStyle = `rgba(0, 255, 255, ${0.08 + shieldRatio * 0.18})`;
+      ctx.lineWidth = 2.4;
+      ctx.shadowColor = this.palette.cyanSoft;
+      ctx.shadowBlur = 16;
+      ctx.beginPath();
+      ctx.arc(0, 0, radius + 6 + Math.sin(this.time * 4) * 1.5, 0, TAU);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  drawAsteroids(asteroids) {
+    const { ctx } = this;
+
+    for (const asteroid of asteroids) {
+      if (!asteroid || asteroid.active === false) {
+        continue;
+      }
+
+      const shape = this.getAsteroidShape(asteroid);
+      ctx.save();
+      ctx.translate(asteroid.x ?? 0, asteroid.y ?? 0);
+      ctx.rotate(normalizeRotation(asteroid.rotation) + shape.spin * this.time * 0.08);
+      ctx.fillStyle = this.palette.asteroidFill;
+      ctx.strokeStyle = this.palette.asteroid;
+      ctx.lineWidth = asteroid.size === "small" ? 1.5 : 2.2;
+      ctx.shadowColor = "rgba(125, 156, 199, 0.22)";
+      ctx.shadowBlur = 10;
+      ctx.beginPath();
+
+      shape.points.forEach((point, index) => {
+        if (index === 0) {
+          ctx.moveTo(point.x, point.y);
+        } else {
+          ctx.lineTo(point.x, point.y);
+        }
+      });
+
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.12)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(shape.points[1].x * 0.35, shape.points[1].y * 0.35);
+      ctx.lineTo(shape.points[4].x * 0.2, shape.points[4].y * 0.2);
+      ctx.lineTo(shape.points[7].x * 0.3, shape.points[7].y * 0.3);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  getAsteroidShape(asteroid) {
+    if (this.asteroidShapes.has(asteroid)) {
+      return this.asteroidShapes.get(asteroid);
+    }
+
+    const radius = asteroid.radius ?? 28;
+    const points = [];
+    const segments = Math.max(9, Math.round(radius / 4));
+    const seed = Math.random() * 1000;
+
+    for (let index = 0; index < segments; index += 1) {
+      const angle = (index / segments) * TAU;
+      const variance = 0.7 + Math.sin(seed + angle * 3.7) * 0.12 + Math.random() * 0.22;
+      const distance = radius * variance;
+      points.push({
+        x: Math.cos(angle) * distance,
+        y: Math.sin(angle) * distance,
+      });
+    }
+
+    const shape = {
+      spin: randomBetween(-1.2, 1.2),
+      points,
+    };
+    this.asteroidShapes.set(asteroid, shape);
+    return shape;
+  }
+
+  drawCrystals(crystals) {
+    const { ctx } = this;
+
+    for (const crystal of crystals) {
+      if (!crystal || crystal.active === false) {
+        continue;
+      }
+
+      const pulse = 0.9 + Math.sin(this.time * 6 + (crystal.x ?? 0) * 0.02) * 0.12;
+      const size = (crystal.radius ?? 9) * pulse;
+
+      ctx.save();
+      ctx.translate(crystal.x ?? 0, crystal.y ?? 0);
+      ctx.rotate(Math.PI / 4 + this.time * 0.8);
+      ctx.shadowColor = this.palette.gold;
+      ctx.shadowBlur = 16;
+      ctx.fillStyle = "rgba(255, 215, 0, 0.32)";
+      ctx.strokeStyle = this.palette.gold;
+      ctx.lineWidth = 1.8;
+      drawDiamond(ctx, size);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = this.palette.goldSoft;
+      ctx.globalAlpha = 0.85;
+      drawDiamond(ctx, size * 0.42);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  drawBullets(bullets) {
+    const { ctx } = this;
+
+    for (const bullet of bullets) {
+      if (!bullet || bullet.active === false) {
+        continue;
+      }
+
+      const radius = bullet.radius ?? 2.8;
+      const speed = magnitude(bullet.vx, bullet.vy);
+      const trail = clamp(speed / 950, 0.2, 0.8) * 10;
+      const angle = Math.atan2(bullet.vy ?? 0, bullet.vx ?? 0);
+
+      ctx.save();
+      ctx.translate(bullet.x ?? 0, bullet.y ?? 0);
+      ctx.rotate(angle);
+      ctx.strokeStyle = "rgba(0, 255, 255, 0.55)";
+      ctx.lineWidth = radius;
+      ctx.lineCap = "round";
+      ctx.shadowColor = this.palette.cyan;
+      ctx.shadowBlur = 16;
+      ctx.beginPath();
+      ctx.moveTo(-trail, 0);
+      ctx.lineTo(0, 0);
+      ctx.stroke();
+
+      ctx.fillStyle = this.palette.cyanSoft;
+      ctx.beginPath();
+      ctx.arc(0, 0, radius, 0, TAU);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  drawParticles(particles) {
+    const { ctx } = this;
+
+    for (const particle of particles) {
+      if (!particle || particle.active === false) {
+        continue;
+      }
+
+      const maxLife = Math.max(0.0001, particle.maxLife ?? particle.life ?? 1);
+      const lifeRatio = clamp((particle.life ?? maxLife) / maxLife, 0, 1);
+      const alpha = clamp((particle.alpha ?? 1) * lifeRatio, 0, 1);
+      const size = (particle.size ?? 2.5) * (0.45 + (1 - lifeRatio) * 0.9);
+
+      ctx.save();
+      ctx.translate(particle.x ?? 0, particle.y ?? 0);
+      ctx.rotate((particle.rotation ?? 0) + this.time * (particle.spin ?? 0));
+      ctx.globalAlpha = alpha;
+      ctx.shadowColor = particle.glowColor ?? particle.color ?? this.palette.cyan;
+      ctx.shadowBlur = particle.glow ?? 12;
+      ctx.fillStyle = particle.color ?? this.palette.cyan;
+      ctx.strokeStyle = particle.color ?? this.palette.cyan;
+      ctx.lineWidth = particle.lineWidth ?? 1.2;
+
+      if (particle.shape === "streak") {
+        const trail = particle.length ?? Math.max(4, size * 2.8);
+        const angle = Math.atan2(particle.vy ?? 0, particle.vx ?? 0);
+        ctx.rotate(angle);
+        ctx.beginPath();
+        ctx.moveTo(-trail, 0);
+        ctx.lineTo(0, 0);
+        ctx.stroke();
+      } else if (particle.shape === "ring") {
+        ctx.beginPath();
+        ctx.arc(0, 0, size * 1.5, 0, TAU);
+        ctx.stroke();
+      } else if (particle.shape === "diamond") {
+        drawDiamond(ctx, size);
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.arc(0, 0, size, 0, TAU);
+        ctx.fill();
+      }
+
+      ctx.restore();
+    }
+  }
+
+  drawBanner(text) {
+    const { ctx } = this;
+    ctx.save();
+    ctx.translate(this.width * 0.5, this.height * 0.18);
+    ctx.fillStyle = "rgba(4, 11, 27, 0.78)";
+    ctx.strokeStyle = "rgba(0, 255, 255, 0.45)";
+    ctx.lineWidth = 2;
+    ctx.shadowColor = this.palette.cyan;
+    ctx.shadowBlur = 18;
+    const width = 260;
+    const height = 56;
+    ctx.beginPath();
+    ctx.roundRect(-width / 2, -height / 2, width, height, 16);
+    ctx.fill();
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = "#d7ffff";
+    ctx.font = '700 24px "Avenir Next Condensed", "Trebuchet MS", sans-serif';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, 0, 1);
+    ctx.restore();
+  }
+}
+
+export default Renderer;
