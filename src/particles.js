@@ -127,6 +127,12 @@ function normalizeShape(shape) {
     case SHAPE_DIAMOND:
     case "diamond":
       return SHAPE_DIAMOND;
+    case SHAPE_CHUNK:
+    case "chunk":
+      return SHAPE_CHUNK;
+    case SHAPE_SPARK:
+    case "spark":
+      return SHAPE_SPARK;
     case SHAPE_GLOW:
     case "glow":
     default:
@@ -341,15 +347,16 @@ export class ParticleSystem {
 
         const offset = activeCount * GPU_INSTANCE_STRIDE;
         const rgb = particle._rgb ?? DEFAULT_RGB;
+        const glowMul = Math.max(1, (particle.glow ?? 10) / 10);
 
         buffer[offset] = particle.x ?? 0;
         buffer[offset + 1] = particle.y ?? 0;
         buffer[offset + 2] = particle.vx ?? 0;
         buffer[offset + 3] = particle.vy ?? 0;
         buffer[offset + 4] = particle.size ?? 0;
-        buffer[offset + 5] = rgb[0] ?? DEFAULT_RGB[0];
-        buffer[offset + 6] = rgb[1] ?? DEFAULT_RGB[1];
-        buffer[offset + 7] = rgb[2] ?? DEFAULT_RGB[2];
+        buffer[offset + 5] = (rgb[0] ?? DEFAULT_RGB[0]) * glowMul;
+        buffer[offset + 6] = (rgb[1] ?? DEFAULT_RGB[1]) * glowMul;
+        buffer[offset + 7] = (rgb[2] ?? DEFAULT_RGB[2]) * glowMul;
         buffer[offset + 8] = clamp(particle.alpha ?? 1, 0, 1);
         buffer[offset + 9] = Math.max(0, particle.life ?? 0);
         buffer[offset + 10] = Math.max(0.01, particle.maxLife ?? particle.life ?? 0.01);
@@ -391,6 +398,9 @@ export class ParticleSystem {
     const count = options.count ?? 35;
     const speed = options.speed ?? 380;
     const radius = options.radius ?? 0;
+    const drag = options.drag ?? 0.9;
+    const baseGlow = options.glow ?? 24;
+    const baseSize = options.size ?? 6;
     const colors = resolveEffectColors(
       options.colors,
       [
@@ -414,14 +424,14 @@ export class ParticleSystem {
           y: y + Math.sin(angle) * randomBetween(0, radius),
           vx: Math.cos(angle) * velocity,
           vy: Math.sin(angle) * velocity,
-          size: randomBetween(2.5, 6.0),
-          grow: randomBetween(-2.4, -0.8),
+          size: randomBetween(baseSize * 0.4, baseSize),
+          grow: randomBetween(-baseSize * 0.4, -baseSize * 0.13),
           life,
           maxLife: life,
-          drag: 0.9,
+          drag,
           color,
           glowColor: color,
-          glow: randomBetween(16, 32),
+          glow: randomBetween(baseGlow * 0.67, baseGlow * 1.33),
           shape: Math.random() > 0.45 ? SHAPE_STREAK : SHAPE_GLOW,
           length: randomBetween(10, 24),
           lineWidth: randomBetween(1.2, 2.8),
@@ -607,26 +617,30 @@ export class ParticleSystem {
     const count = options.count ?? 8;
     const speed = options.speed ?? 260;
     const color = options.color ?? VOID_NEON_PALETTE.comboMagenta;
+    const baseLife = options.life ?? 1.2;
+    const drag = options.drag ?? 0.92;
+    const baseGlow = options.glow ?? 13;
+    const baseSize = options.size ?? 8;
     const particles = [];
 
     for (let i = 0; i < count; i++) {
       const angle = (i / count) * TAU + randomBetween(-0.4, 0.4);
       const velocity = randomBetween(speed * 0.3, speed);
-      const life = randomBetween(0.6, 1.8);
+      const life = randomBetween(baseLife * 0.5, baseLife * 1.5);
       particles.push(
         this.addParticle({
           x: x + Math.cos(angle) * randomBetween(0, 8),
           y: y + Math.sin(angle) * randomBetween(0, 8),
           vx: Math.cos(angle) * velocity,
           vy: Math.sin(angle) * velocity,
-          size: randomBetween(3.0, 8.0),
-          grow: randomBetween(-3.0, -0.5),
+          size: randomBetween(baseSize * 0.4, baseSize),
+          grow: randomBetween(-baseSize * 0.4, -baseSize * 0.06),
           life,
           maxLife: life,
-          drag: 0.92,
+          drag,
           color,
           glowColor: color,
-          glow: randomBetween(8, 18),
+          glow: randomBetween(baseGlow * 0.6, baseGlow * 1.4),
           shape: SHAPE_CHUNK,
           spin: randomBetween(-12, 12),
         })
@@ -638,26 +652,29 @@ export class ParticleSystem {
   spawnImpactSparks(x = 0, y = 0, options = {}) {
     const count = options.count ?? 6;
     const speed = options.speed ?? 400;
+    const baseLife = options.life ?? 0.16;
+    const baseSize = options.size ?? 4;
+    const baseGlow = options.glow ?? 12;
     const particles = [];
 
     for (let i = 0; i < count; i++) {
       const angle = randomBetween(0, TAU);
       const velocity = randomBetween(speed * 0.5, speed);
-      const life = randomBetween(0.08, 0.25);
+      const life = randomBetween(baseLife * 0.5, baseLife * 1.5);
       particles.push(
         this.addParticle({
           x,
           y,
           vx: Math.cos(angle) * velocity,
           vy: Math.sin(angle) * velocity,
-          size: randomBetween(1.5, 3.0),
-          grow: -4,
+          size: randomBetween(baseSize * 0.4, baseSize),
+          grow: -baseSize,
           life,
           maxLife: life,
           drag: 0.85,
           color: VOID_NEON_PALETTE.textHigh,
           glowColor: VOID_NEON_PALETTE.primaryCyan,
-          glow: 12,
+          glow: baseGlow,
           shape: SHAPE_SPARK,
           spin: 0,
         })

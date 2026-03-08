@@ -210,7 +210,7 @@
 
       .hero-title {
         margin: 0;
-        font-family: "Rajdhani", "Avenir Next Condensed", sans-serif;
+        font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
         font-size: clamp(48px, 7vw, 72px);
         font-weight: 700;
         letter-spacing: 4px;
@@ -236,7 +236,7 @@
         border-radius: 999px;
         border: 1px solid transparent;
         cursor: pointer;
-        font-family: "Rajdhani", "Avenir Next Condensed", sans-serif;
+        font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
         font-size: 18px;
         font-weight: 700;
         letter-spacing: 0.18em;
@@ -303,7 +303,7 @@
 
       .pause-title {
         margin: 0;
-        font-family: "Rajdhani", "Avenir Next Condensed", sans-serif;
+        font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
         font-size: clamp(40px, 5vw, 52px);
         font-weight: 700;
         letter-spacing: 0.14em;
@@ -346,7 +346,7 @@
 
       .game-over-alert {
         margin: 0;
-        font-family: "Rajdhani", "Avenir Next Condensed", sans-serif;
+        font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
         font-size: clamp(38px, 5vw, 52px);
         font-weight: 700;
         letter-spacing: 0.12em;
@@ -410,7 +410,7 @@
 
       .stat-value {
         color: var(--text-high);
-        font-family: "Rajdhani", "Avenir Next Condensed", sans-serif;
+        font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
         font-size: 28px;
         font-weight: 700;
         letter-spacing: 0.08em;
@@ -419,7 +419,7 @@
       .game-over-highlight {
         margin: 0;
         color: var(--gold);
-        font-family: "Rajdhani", "Avenir Next Condensed", sans-serif;
+        font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
         font-size: 20px;
         font-weight: 700;
         letter-spacing: 0.14em;
@@ -682,6 +682,28 @@
       const gameOverHighlight = document.getElementById("game-over-highlight");
 
       const particles = new ParticleSystem({ width: WIDTH, height: HEIGHT });
+      window.__particles = particles;
+
+      // Particle tuning — runtime tweakable from debug panel
+      const particleTuning = {
+        explCount: 20,
+        explSpeed: 130,
+        explDrag: 1,
+        explGlow: 152,
+        explSize: 2.5,
+        debrisCount: 11,
+        debrisSpeed: 140,
+        debrisLife: 1.2,
+        debrisDrag: 1,
+        debrisGlow: 30,
+        debrisSize: 4,
+        sparkCount: 10,
+        sparkSpeed: 210,
+        sparkLife: 0.16,
+        sparkSize: 1.5,
+        sparkGlow: 172,
+      };
+      window.__particleTuning = particleTuning;
       const renderer = new Renderer(canvas, {
         width: WIDTH,
         height: HEIGHT,
@@ -1129,18 +1151,27 @@
             }
 
             if (typeof particles.spawnExplosion === "function") {
+              const pt = particleTuning;
               particles.spawnExplosion(asteroid.x, asteroid.y, {
-                count: 24 + Math.round(asteroid.radius ?? 20),
+                count: pt.explCount + Math.round(asteroid.radius ?? 20),
                 radius: asteroid.radius ?? 20,
-                speed: 280,
+                speed: pt.explSpeed,
+                drag: pt.explDrag,
+                glow: pt.explGlow,
+                size: pt.explSize,
               });
             }
 
             if (typeof particles.spawnDebris === "function") {
+              const pt = particleTuning;
               const ASTEROID_COLOR_MAP = { large: "#FF00FF", medium: "#FFD700", small: "#00F0FF", mine: "#FF3E3E", boss: "#F0F9FF" };
               particles.spawnDebris(asteroid.x, asteroid.y, {
-                count: isLargeAsteroid(asteroid) ? 12 : 6,
-                speed: 220,
+                count: isLargeAsteroid(asteroid) ? Math.round(pt.debrisCount * 1.5) : pt.debrisCount,
+                speed: pt.debrisSpeed,
+                life: pt.debrisLife,
+                drag: pt.debrisDrag,
+                glow: pt.debrisGlow,
+                size: pt.debrisSize,
                 color: ASTEROID_COLOR_MAP[asteroid.size] ?? "#FF00FF",
               });
             }
@@ -1174,10 +1205,11 @@
             const by = event.bullet?.y ?? event.asteroid?.y ?? 0;
 
             if (typeof particles.spawnExplosion === "function") {
-              particles.spawnExplosion(bx, by, { count: 14, radius: 5, speed: 220 });
+              particles.spawnExplosion(bx, by, { count: 14, radius: 5, speed: particleTuning.explSpeed * 0.78 });
             }
             if (typeof particles.spawnImpactSparks === "function") {
-              particles.spawnImpactSparks(bx, by, { count: 8, speed: 350 });
+              const pt = particleTuning;
+              particles.spawnImpactSparks(bx, by, { count: pt.sparkCount, speed: pt.sparkSpeed, life: pt.sparkLife, size: pt.sparkSize, glow: pt.sparkGlow });
             }
           }
 
@@ -1805,6 +1837,11 @@
               gtPanel.style.display = show ? "block" : "none";
               if (show && gtPanel.__sync) gtPanel.__sync();
             }
+            const ptPanel = document.getElementById("particle-tuning");
+            if (ptPanel) {
+              ptPanel.style.display = show ? "block" : "none";
+              if (show && ptPanel.__sync) ptPanel.__sync();
+            }
           }
         }, true);
 
@@ -1914,6 +1951,142 @@
       })();
     </script>
 
+    <!-- Particle Tuning Panel — toggle with backtick (`) key -->
+    <div id="particle-tuning" style="
+      display: none;
+      position: fixed;
+      bottom: 12px;
+      left: 12px;
+      width: 310px;
+      background: rgba(2, 4, 8, 0.92);
+      border: 1px solid #FF00FF44;
+      border-radius: 8px;
+      padding: 14px 16px;
+      font-family: 'Inter', monospace;
+      font-size: 12px;
+      color: #6B8BA4;
+      z-index: 9999;
+      backdrop-filter: blur(8px);
+      pointer-events: auto;
+      user-select: none;
+    ">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; border-bottom:1px solid #FF00FF22; padding-bottom:8px;">
+        <span style="color:#FF00FF; font-weight:700; font-size:13px; letter-spacing:1px;">PARTICLE TUNING</span>
+        <span style="color:#6B8BA4; font-size:10px;">` to toggle</span>
+      </div>
+      <div id="pt-sliders"></div>
+      <div style="margin-top:10px; border-top:1px solid #FF00FF22; padding-top:8px;">
+        <button id="pt-copy" style="
+          background:#FF00FF22; color:#FF00FF; border:1px solid #FF00FF44;
+          border-radius:4px; padding:5px 12px; cursor:pointer; font-size:11px;
+          font-family:inherit; letter-spacing:0.5px;
+        ">COPY VALUES TO CLIPBOARD</button>
+      </div>
+    </div>
+
+    <script>
+    (function() {
+      const panel = document.getElementById("particle-tuning");
+      const container = document.getElementById("pt-sliders");
+      const copyBtn = document.getElementById("pt-copy");
+
+      function getTuning() { return window.__particleTuning || null; }
+
+      const sections = [
+        { title: "EXPLOSION", color: "#FF3E3E", sliders: [
+          { key: "explCount",  label: "Count",  min: 4, max: 60,  step: 1 },
+          { key: "explSpeed",  label: "Speed",  min: 50, max: 600, step: 10 },
+          { key: "explDrag",   label: "Drag",   min: 0.7, max: 1.0, step: 0.01 },
+          { key: "explGlow",   label: "Glow",   min: 2, max: 200,  step: 5 },
+          { key: "explSize",   label: "Size",   min: 1, max: 30,  step: 0.5 },
+        ]},
+        { title: "DEBRIS", color: "#FFD700", sliders: [
+          { key: "debrisCount", label: "Count",    min: 2, max: 20,  step: 1 },
+          { key: "debrisSpeed", label: "Speed",    min: 50, max: 500, step: 10 },
+          { key: "debrisLife",  label: "Lifetime",  min: 0.2, max: 4.0, step: 0.1 },
+          { key: "debrisDrag",  label: "Drag",     min: 0.7, max: 1.0, step: 0.01 },
+          { key: "debrisGlow",  label: "Glow",     min: 2, max: 200,  step: 5 },
+          { key: "debrisSize",  label: "Size",     min: 1, max: 30,  step: 0.5 },
+        ]},
+        { title: "SPARKS", color: "#00F0FF", sliders: [
+          { key: "sparkCount",  label: "Count",    min: 2, max: 20,  step: 1 },
+          { key: "sparkSpeed",  label: "Speed",    min: 100, max: 800, step: 10 },
+          { key: "sparkLife",   label: "Lifetime",  min: 0.02, max: 0.6, step: 0.01 },
+          { key: "sparkSize",   label: "Size",     min: 1, max: 20,  step: 0.5 },
+          { key: "sparkGlow",   label: "Glow",     min: 2, max: 200,  step: 5 },
+        ]},
+      ];
+
+      const allSliders = [];
+
+      sections.forEach(section => {
+        const header = document.createElement("div");
+        header.style.cssText = `color:${section.color}; font-weight:700; font-size:10px; letter-spacing:1px; margin:8px 0 4px; opacity:0.7;`;
+        header.textContent = section.title;
+        container.appendChild(header);
+
+        section.sliders.forEach(s => {
+          allSliders.push(s);
+          const row = document.createElement("div");
+          row.style.cssText = "display:flex; align-items:center; gap:8px; margin-bottom:4px;";
+
+          const label = document.createElement("span");
+          label.style.cssText = "width:70px; flex-shrink:0; color:#6B8BA4;";
+          label.textContent = s.label;
+
+          const input = document.createElement("input");
+          input.type = "range";
+          input.min = s.min;
+          input.max = s.max;
+          input.step = s.step;
+          input.style.cssText = `flex:1; accent-color:${section.color}; height:4px;`;
+          input.id = "pt-" + s.key;
+
+          const val = document.createElement("span");
+          val.style.cssText = `width:44px; text-align:right; color:${section.color}; font-variant-numeric:tabular-nums; font-size:11px;`;
+          val.id = "pt-val-" + s.key;
+
+          row.appendChild(label);
+          row.appendChild(input);
+          row.appendChild(val);
+          container.appendChild(row);
+
+          input.addEventListener("input", () => {
+            const v = parseFloat(input.value);
+            val.textContent = v.toFixed(s.step < 0.01 ? 3 : s.step < 0.1 ? 2 : s.step < 1 ? 1 : 0);
+            const t = getTuning();
+            if (t) t[s.key] = v;
+          });
+        });
+      });
+
+      function syncFromTuning() {
+        const t = getTuning();
+        if (!t) return;
+        allSliders.forEach(s => {
+          const input = document.getElementById("pt-" + s.key);
+          const val = document.getElementById("pt-val-" + s.key);
+          if (input && val) {
+            input.value = t[s.key];
+            val.textContent = t[s.key].toFixed(s.step < 0.01 ? 3 : s.step < 0.1 ? 2 : s.step < 1 ? 1 : 0);
+          }
+        });
+      }
+
+      copyBtn.addEventListener("click", () => {
+        const t = getTuning();
+        if (!t) return;
+        const text = JSON.stringify(t, null, 2);
+        navigator.clipboard.writeText(text).then(() => {
+          copyBtn.textContent = "COPIED!";
+          setTimeout(() => { copyBtn.textContent = "COPY VALUES TO CLIPBOARD"; }, 1500);
+        });
+      });
+
+      panel.__sync = syncFromTuning;
+    })();
+    </script>
+
     <!-- Grid Tuning Panel — toggle with backtick (`) key -->
     <div id="grid-tuning" style="
       display: none;
@@ -1956,6 +2129,8 @@
       const sliders = [
         { key: "warpStrength",   label: "Warp Strength",    min: 0, max: 1.5,  step: 0.01 },
         { key: "rippleStrength", label: "Ripple Strength",  min: 0, max: 5.0,  step: 0.1  },
+        { key: "rippleDecay",   label: "Ripple Decay",      min: 0.5, max: 10.0, step: 0.1 },
+        { key: "rippleDuration",label: "Ripple Duration",   min: 0.5, max: 5.0,  step: 0.1 },
         { key: "gridAlpha",     label: "Grid Opacity",      min: 0, max: 0.5,  step: 0.005 },
         { key: "haloStrength",  label: "Halo Strength",     min: 0, max: 1.0,  step: 0.01 },
         { key: "lineWidth",    label: "Line Width",         min: 0.2, max: 4.0, step: 0.1 },

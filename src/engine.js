@@ -516,7 +516,7 @@ export class GameEngine {
       this.updateCollection(state.bullets, scaledDt);
       this.updateCollection(state.asteroids, scaledDt);
       this.updateCollection(state.crystals, scaledDt);
-      this.updateCollection(state.particles, scaledDt);
+      // NOTE: particles are updated by ParticleSystem.update() — do NOT double-update here
       this.updateBombEffects(frameDt);
       this.handleCollisions();
       if (shouldPruneInactiveEntities) {
@@ -1035,7 +1035,7 @@ export class GameEngine {
     this.compactCollectionInPlace(this.state.bullets, (entity) => !entity?.active);
     this.compactCollectionInPlace(this.state.asteroids, (entity) => !entity?.active);
     this.compactCollectionInPlace(this.state.crystals, (entity) => !entity?.active);
-    this.compactCollectionInPlace(this.state.particles, (entity) => !entity?.active);
+    // NOTE: particles use a fixed-size pool managed by ParticleSystem — do NOT compact
     this.compactCollectionInPlace(this.state.bombEffects, (effect) => effect?.active === false);
   }
 

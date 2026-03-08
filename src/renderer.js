@@ -340,6 +340,8 @@ class Renderer {
       lineWidth: 1,
       dotScale: 2,
       stressGlow: 8,
+      rippleDecay: 3.5,
+      rippleDuration: 2.0,
     };
     this._fullScreenVao = null;
     this._fullScreenVbo = null;
@@ -686,7 +688,9 @@ class Renderer {
         vec3 clip = uProjection * vec3(iPosition, 1.0);
         gl_Position = vec4(clip.xy, 0.0, 1.0);
         float lifeRatio = clamp(iLife / max(iMaxLife, 0.0001), 0.0, 1.0);
-        gl_PointSize = min(uMaxPointSize, max(1.0, iSize * (0.75 + (1.0 - lifeRatio) * 0.8)));
+        float brightness = max(max(iColor.r, iColor.g), iColor.b);
+        float haloScale = 1.0 + clamp(brightness - 1.0, 0.0, 4.0) * 0.5;
+        gl_PointSize = min(uMaxPointSize, max(1.0, iSize * (0.75 + (1.0 - lifeRatio) * 0.8) * haloScale));
         vColor = iColor;
         vVelocity = iVelocity;
         vLifeRatio = lifeRatio;
@@ -748,11 +752,21 @@ class Renderer {
 
         alpha *= clamp(vLifeRatio, 0.0, 1.0) * vColor.a;
 
-        if (alpha <= 0.001) {
+        // Soft radial glow halo — intensity driven by color brightness
+        float dist = length(p);
+        float brightness = max(max(vColor.r, vColor.g), vColor.b);
+        float glowIntensity = clamp((brightness - 1.0) * 0.35, 0.0, 1.5);
+        float halo = exp(-dist * dist * 2.5) * glowIntensity;
+
+        float totalAlpha = max(alpha, halo);
+        if (totalAlpha <= 0.001) {
           discard;
         }
 
-        outColor = vec4(vColor.rgb * alpha, alpha);
+        // Core shape at full color + soft halo glow underneath
+        vec3 coreColor = vColor.rgb * alpha;
+        vec3 haloColor = vColor.rgb * halo * 0.6;
+        outColor = vec4(coreColor + haloColor, totalAlpha);
       }
       `
     );
@@ -919,6 +933,7 @@ class Renderer {
       uniform float uLineWidth;        // base line thickness
       uniform float uDotScale;         // intersection dot size
       uniform float uStressGlow;       // how much lines brighten under stress
+      uniform float uRippleDecay;      // exponential decay rate for ripple easing
 
       out vec4 outColor;
 
@@ -957,21 +972,22 @@ class Renderer {
           vec2 delta = world - ripple.xy;
           float dist = length(delta);
           float progress = ripple.w;
-          if (progress <= 1.0) {
-            // Expanding ring — single violent wavefront
-            float waveSpeed = 500.0;
-            float waveRadius = progress * waveSpeed;
-            float ringWidth = 60.0 + progress * 40.0;
-            float ringDist = abs(dist - waveRadius);
-            float ring = exp(-ringDist * ringDist / (ringWidth * ringWidth));
-            // Decay over time but start VERY strong
-            float envelope = (1.0 - progress * progress) * 1.5;
-            float wave = ring * envelope;
-            // Push outward along the ring
-            vec2 dir = dist > 0.001 ? normalize(delta) : vec2(1.0, 0.0);
-            displacement += dir * wave * ripple.z * uRippleStrength;
-            influence = max(influence, wave * 0.9);
-          }
+
+          // Expanding ring — single violent wavefront
+          float waveSpeed = 500.0;
+          float waveRadius = progress * waveSpeed;
+          float ringWidth = 60.0 + progress * 40.0;
+          float ringDist = abs(dist - waveRadius);
+          float ring = exp(-ringDist * ringDist / (ringWidth * ringWidth));
+
+          // Exponential decay — smooth natural easing, no hard cutoff
+          float envelope = exp(-progress * uRippleDecay) * 1.5;
+          float wave = ring * envelope;
+
+          // Push outward along the ring
+          vec2 dir = dist > 0.001 ? normalize(delta) : vec2(1.0, 0.0);
+          displacement += dir * wave * ripple.z * uRippleStrength;
+          influence = max(influence, wave * 0.9);
         }
 
         // --- Apply displacement ---
@@ -1668,12 +1684,13 @@ class Renderer {
       return;
     }
 
+    const duration = this.gridTuning?.rippleDuration ?? GRID_RIPPLE_DURATION;
     this._gridRipples.push({
       x,
       y,
       amplitude: Math.max(0, amplitude || GRID_RIPPLE_AMPLITUDE),
       age: 0,
-      duration: GRID_RIPPLE_DURATION,
+      duration,
       frequency: GRID_RIPPLE_FREQUENCY,
     });
 
@@ -1851,7 +1868,7 @@ class Renderer {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, scene.texture);
     gl.uniform1i(this._bloomProgram.uniforms.uScene, 0);
-    gl.uniform1f(this._bloomProgram.uniforms.uThreshold, 0.7);
+    gl.uniform1f(this._bloomProgram.uniforms.uThreshold, 0.35);
     gl.uniform1i(this._bloomProgram.uniforms.uMode, 0);
     gl.uniform2f(this._bloomProgram.uniforms.uTexel, 1 / bright.width, 1 / bright.height);
     gl.uniform2f(this._bloomProgram.uniforms.uBlurDirection, 1, 0);
@@ -2019,6 +2036,7 @@ class Renderer {
     gl.uniform1f(this._gridProgram.uniforms.uLineWidth, gt.lineWidth);
     gl.uniform1f(this._gridProgram.uniforms.uDotScale, gt.dotScale);
     gl.uniform1f(this._gridProgram.uniforms.uStressGlow, gt.stressGlow);
+    gl.uniform1f(this._gridProgram.uniforms.uRippleDecay, gt.rippleDecay);
 
     gl.bindVertexArray(this._fullScreenVao);
     gl.drawArrays(gl.TRIANGLES, 0, 6);

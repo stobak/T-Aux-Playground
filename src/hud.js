@@ -1,5 +1,5 @@
-const HEADER_FONT_FAMILY = '"Rajdhani", "Avenir Next Condensed", sans-serif';
-const BODY_FONT_FAMILY = '"Inter", system-ui, sans-serif';
+const HEADER_FONT_FAMILY = 'system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
+const BODY_FONT_FAMILY = 'system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
 
 const COLORS = Object.freeze({
   primary: "#00F0FF",
@@ -117,31 +117,21 @@ function rgba(hexColor, alpha) {
 
 function measureSpacedText(ctx, text, spacing = 0) {
   const value = String(text ?? "");
-
-  if (!value) {
-    return 0;
-  }
-
-  return ctx.measureText(value).width + Math.max(0, value.length - 1) * spacing;
+  if (!value) return 0;
+  const saved = ctx.letterSpacing;
+  ctx.letterSpacing = `${spacing}px`;
+  const width = ctx.measureText(value).width;
+  ctx.letterSpacing = saved ?? "0px";
+  return width;
 }
 
 function drawSpacedText(ctx, text, x, y, spacing = 0) {
   const value = String(text ?? "");
-  const align = ctx.textAlign ?? "left";
-  const width = measureSpacedText(ctx, value, spacing);
-  let cursorX = x;
-
-  if (align === "center") {
-    cursorX -= width * 0.5;
-  } else if (align === "right" || align === "end") {
-    cursorX -= width;
-  }
-
-  for (let index = 0; index < value.length; index += 1) {
-    const character = value[index];
-    ctx.fillText(character, cursorX, y);
-    cursorX += ctx.measureText(character).width + spacing;
-  }
+  if (!value) return;
+  const saved = ctx.letterSpacing;
+  ctx.letterSpacing = `${spacing}px`;
+  ctx.fillText(value, x, y);
+  ctx.letterSpacing = saved ?? "0px";
 }
 
 function getUpgradeIcon(upgradeId) {
