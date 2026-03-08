@@ -34,4 +34,4 @@ Open `index.html` in any modern browser (Chrome, Firefox, Edge, Safari 16.4+). N
 - **Physics**: Circle-circle collision with spatial hashing
 - **Code**: Vanilla ES modules, zero dependencies, single HTML entry point
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for full technical details and [WEBGL-SPEC.md](WEBGL-SPEC.md) for the renderer specification.
+See [ARCHITECTURE.md](ARCHITECTURE.md) for full technical details.
