@@ -1,3 +1,5 @@
+import { generateAsteroidMeshes } from "./asteroid-meshes.js";
+
 const TAU = Math.PI * 2;
 
 const VOID_NEON_PALETTE = Object.freeze({
@@ -16,7 +18,7 @@ const INSTANCE_LIMITS = Object.freeze({
   bullets: 500,
   asteroids: 100,
   crystals: 50,
-  particles: 350,
+  particles: 800,
   ship: 1,
 });
 
@@ -43,6 +45,8 @@ const PARTICLE_SHAPE_DIAMOND = 3;
 
 const SPRITE_INSTANCE_STRIDE = 9;
 const PARTICLE_INSTANCE_STRIDE = 12;
+const ASTEROID_3D_INSTANCE_STRIDE = 12; // pos2 + size1 + tumble3 + color4 + healthRatio1 + entityType1
+const ASTEROID_MESH_VARIANTS = 5;
 
 const DEFAULT_DAMAGE_FLASH_DURATION = 0.1;
 const DEFAULT_SHIELD_PULSE_DURATION = 0.2;
@@ -323,6 +327,10 @@ class Renderer {
     this._bloomProgram = null;
     this._postProgram = null;
     this._gridProgram = null;
+    this._asteroid3dProgram = null;
+    this._asteroid3dMeshes = null;
+    this._asteroid3dInstanceBuffer = null;
+    this._asteroid3dInstanceData = new Float32Array(INSTANCE_LIMITS.asteroids * ASTEROID_3D_INSTANCE_STRIDE);
 
     this.gridTuning = {
       warpStrength: 0.06,
@@ -369,6 +377,7 @@ class Renderer {
       this.createSpriteGeometry();
       this.createStarfieldGeometry();
       this.createInstanceBuffers();
+      this.createAsteroid3dGeometry();
       this.resize(this.width, this.height);
     });
   }
@@ -719,9 +728,22 @@ class Renderer {
         } else if (vShape == 2) {
           float ring = abs(length(p) - 0.62);
           alpha = 1.0 - smoothstep(0.02, 0.18, ring);
-        } else {
+        } else if (vShape == 3) {
           float dist = diamondSdf(p);
           alpha = 1.0 - smoothstep(0.3, 1.05, dist);
+        } else if (vShape == 4) {
+          // CHUNK: triangular debris fragment
+          float angle = atan(vVelocity.y, vVelocity.x);
+          vec2 rp = rotation(-angle) * p;
+          float tri = max(abs(rp.x) * 0.866 + rp.y * 0.5, -rp.y) - 0.45;
+          alpha = 1.0 - smoothstep(-0.02, 0.1, tri);
+        } else if (vShape == 5) {
+          // SPARK: thin bright line
+          float angle = atan(vVelocity.y, vVelocity.x);
+          vec2 rp = rotation(-angle) * p;
+          float line = abs(rp.y) * 3.0;
+          float cap = abs(rp.x);
+          alpha = (1.0 - smoothstep(0.0, 0.15, line)) * (1.0 - smoothstep(0.6, 1.0, cap));
         }
 
         alpha *= clamp(vLifeRatio, 0.0, 1.0) * vColor.a;
@@ -1000,6 +1022,123 @@ class Renderer {
       }
       `
     );
+
+    // ── Asteroid 3D program ──────────────────────────────────────────────
+    this._asteroid3dProgram = this.createProgram(
+      "asteroid3d",
+      `#version 300 es
+      precision highp float;
+
+      // Per-vertex (mesh geometry)
+      layout(location = 0) in vec3 aPosition;
+      layout(location = 1) in vec3 aNormal;
+      layout(location = 2) in vec3 aBarycentric;
+
+      // Per-instance
+      layout(location = 3) in vec2 iPosition;
+      layout(location = 4) in float iSize;
+      layout(location = 5) in vec3 iTumble;
+      layout(location = 6) in vec4 iColor;
+      layout(location = 7) in float iHealthRatio;
+      layout(location = 8) in float iEntityType;
+
+      uniform mat3 uProjection;
+      uniform float uTime;
+
+      out vec3 vNormal;
+      out vec3 vBarycentric;
+      out vec4 vColor;
+      out float vHealthRatio;
+      out float vDepth;
+      flat out int vEntityType;
+
+      mat3 rotationMatrix(vec3 e) {
+        float cx = cos(e.x), sx = sin(e.x);
+        float cy = cos(e.y), sy = sin(e.y);
+        float cz = cos(e.z), sz = sin(e.z);
+        return mat3(
+          cy*cz, sx*sy*cz - cx*sz, cx*sy*cz + sx*sz,
+          cy*sz, sx*sy*sz + cx*cz, cx*sy*sz - sx*cz,
+          -sy,   sx*cy,            cx*cy
+        );
+      }
+
+      void main() {
+        mat3 rot = rotationMatrix(iTumble);
+        vec3 rotatedPos = rot * aPosition;
+        vec3 rotatedNormal = rot * aNormal;
+
+        vec2 world = iPosition + rotatedPos.xy * iSize;
+        vec3 clip = uProjection * vec3(world, 1.0);
+
+        gl_Position = vec4(clip.xy, 0.0, 1.0);
+        vNormal = rotatedNormal;
+        vBarycentric = aBarycentric;
+        vColor = iColor;
+        vHealthRatio = iHealthRatio;
+        vDepth = rotatedPos.z;
+        vEntityType = int(iEntityType + 0.5);
+      }
+      `,
+      `#version 300 es
+      precision highp float;
+
+      in vec3 vNormal;
+      in vec3 vBarycentric;
+      in vec4 vColor;
+      in float vHealthRatio;
+      in float vDepth;
+      flat in int vEntityType;
+
+      uniform float uTime;
+
+      out vec4 outColor;
+
+      const vec3 LIGHT_DIR = normalize(vec3(-0.3, -0.5, 1.0));
+      const float AMBIENT = 0.15;
+      const float WIREFRAME_WIDTH = 1.8;
+      const float WIREFRAME_BRIGHTNESS = 2.5;
+
+      float edgeFactor() {
+        vec3 d = fwidth(vBarycentric);
+        vec3 f = smoothstep(vec3(0.0), d * WIREFRAME_WIDTH, vBarycentric);
+        return 1.0 - min(min(f.x, f.y), f.z);
+      }
+
+      void main() {
+        vec3 N = normalize(vNormal);
+        float NdotL = max(dot(N, LIGHT_DIR), 0.0);
+        float diffuse = AMBIENT + NdotL * 0.85;
+
+        // Depth-based darkening
+        float depthShade = 0.7 + 0.3 * clamp((vDepth + 1.0) * 0.5, 0.0, 1.0);
+
+        // Dark faceted face color
+        vec3 faceColor = vColor.rgb * diffuse * depthShade * 0.45;
+
+        // Wireframe edges — bright neon, drives bloom
+        float edge = edgeFactor();
+        vec3 wireColor = vColor.rgb * WIREFRAME_BRIGHTNESS;
+
+        // Damage pulse
+        float damagePulse = (1.0 - vHealthRatio) * (0.5 + 0.5 * sin(uTime * 8.0));
+        vec3 damageEmit = vec3(1.0, 0.2, 0.1) * damagePulse * 0.4;
+
+        // Combine: dark body + bright wireframe
+        vec3 color = mix(faceColor + damageEmit, wireColor, edge);
+
+        // Rim glow at silhouette edges
+        float rimFactor = 1.0 - abs(N.z);
+        rimFactor = pow(rimFactor, 3.0) * 0.3;
+        color += vColor.rgb * rimFactor;
+
+        float alpha = max(0.7, edge * 0.3 + 0.7) * vColor.a;
+        if (alpha <= 0.01) discard;
+
+        outColor = vec4(color * alpha, alpha);
+      }
+      `
+    );
   }
 
   createProgram(label, vertexSource, fragmentSource) {
@@ -1273,6 +1412,66 @@ class Renderer {
       count: 0,
       maxInstances,
     };
+  }
+
+  createAsteroid3dGeometry() {
+    const { gl } = this;
+    const { meshes, vertexCount } = generateAsteroidMeshes(ASTEROID_MESH_VARIANTS, 0.25);
+
+    this._asteroid3dInstanceBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._asteroid3dInstanceBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, this._asteroid3dInstanceData.byteLength, gl.DYNAMIC_DRAW);
+
+    this._asteroid3dMeshes = meshes.map((meshData) => {
+      const vao = gl.createVertexArray();
+      const meshVbo = gl.createBuffer();
+      gl.bindVertexArray(vao);
+
+      // Mesh geometry (per-vertex, non-instanced)
+      gl.bindBuffer(gl.ARRAY_BUFFER, meshVbo);
+      gl.bufferData(gl.ARRAY_BUFFER, meshData, gl.STATIC_DRAW);
+      const meshStride = 9 * 4; // 9 floats * 4 bytes
+      // aPosition (loc 0): vec3
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, meshStride, 0);
+      // aNormal (loc 1): vec3
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 3, gl.FLOAT, false, meshStride, 12);
+      // aBarycentric (loc 2): vec3
+      gl.enableVertexAttribArray(2);
+      gl.vertexAttribPointer(2, 3, gl.FLOAT, false, meshStride, 24);
+
+      // Instance data (per-instance, divisor=1)
+      gl.bindBuffer(gl.ARRAY_BUFFER, this._asteroid3dInstanceBuffer);
+      const stride = ASTEROID_3D_INSTANCE_STRIDE * 4;
+      // iPosition (loc 3): vec2
+      gl.enableVertexAttribArray(3);
+      gl.vertexAttribPointer(3, 2, gl.FLOAT, false, stride, 0);
+      gl.vertexAttribDivisor(3, 1);
+      // iSize (loc 4): float
+      gl.enableVertexAttribArray(4);
+      gl.vertexAttribPointer(4, 1, gl.FLOAT, false, stride, 8);
+      gl.vertexAttribDivisor(4, 1);
+      // iTumble (loc 5): vec3
+      gl.enableVertexAttribArray(5);
+      gl.vertexAttribPointer(5, 3, gl.FLOAT, false, stride, 12);
+      gl.vertexAttribDivisor(5, 1);
+      // iColor (loc 6): vec4
+      gl.enableVertexAttribArray(6);
+      gl.vertexAttribPointer(6, 4, gl.FLOAT, false, stride, 24);
+      gl.vertexAttribDivisor(6, 1);
+      // iHealthRatio (loc 7): float
+      gl.enableVertexAttribArray(7);
+      gl.vertexAttribPointer(7, 1, gl.FLOAT, false, stride, 40);
+      gl.vertexAttribDivisor(7, 1);
+      // iEntityType (loc 8): float
+      gl.enableVertexAttribArray(8);
+      gl.vertexAttribPointer(8, 1, gl.FLOAT, false, stride, 44);
+      gl.vertexAttribDivisor(8, 1);
+
+      gl.bindVertexArray(null);
+      return { vao, vertexCount, meshVbo };
+    });
   }
 
   resize(width = this.canvas.width, height = this.canvas.height) {
@@ -1619,6 +1818,7 @@ class Renderer {
     this.drawStarfield();
     this.drawGrid(state);
     this.drawSpriteBatches(state);
+    this.drawAsteroid3dBatches(state);
     this.drawParticles(state);
   }
 
@@ -1923,12 +2123,10 @@ class Renderer {
 
   drawSpriteBatches(state) {
     const bulletCount = this.packBulletInstances(state.bullets);
-    const asteroidCount = this.packAsteroidInstances(state.asteroids);
     const crystalCount = this.packCrystalInstances(state.crystals);
     const shipCount = this.packShipInstance(state.ship);
 
     this.drawSpriteBatch(this._spriteBatches.bullets, bulletCount, 0);
-    this.drawSpriteBatch(this._spriteBatches.asteroids, asteroidCount, 0);
     this.drawSpriteBatch(this._spriteBatches.crystals, crystalCount, 0);
     this.drawSpriteBatch(
       this._spriteBatches.ship,
@@ -2097,6 +2295,95 @@ class Renderer {
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, batch.data.subarray(0, count * SPRITE_INSTANCE_STRIDE));
     gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
     this.trackDrawCall();
+  }
+
+  packAsteroid3dInstances(asteroids) {
+    if (!Array.isArray(asteroids) || !this._asteroid3dMeshes) return 0;
+
+    // Bin asteroids by mesh variant
+    const bins = new Array(ASTEROID_MESH_VARIANTS);
+    for (let i = 0; i < ASTEROID_MESH_VARIANTS; i++) bins[i] = [];
+
+    for (const asteroid of asteroids) {
+      if (!asteroid || asteroid.active === false) continue;
+      const variant = Math.min(ASTEROID_MESH_VARIANTS - 1, Math.max(0, asteroid.meshVariant ?? 0));
+      bins[variant].push(asteroid);
+    }
+
+    // Pack sorted by variant into contiguous instance buffer
+    let total = 0;
+    this._asteroid3dBinOffsets = [];
+    for (let v = 0; v < ASTEROID_MESH_VARIANTS; v++) {
+      const list = bins[v];
+      this._asteroid3dBinOffsets.push({ offset: total, count: list.length });
+      for (const asteroid of list) {
+        if (total >= INSTANCE_LIMITS.asteroids) break;
+        const idx = total * ASTEROID_3D_INSTANCE_STRIDE;
+        const color = parseColorToArray(
+          asteroid.color ?? pickAsteroidColor(asteroid, this.palette.comboMagenta),
+          this.paletteFloat.comboMagenta
+        );
+        const size = Math.max(10, (asteroid.radius ?? 12) * (asteroid.entityType === "boss" ? 1.18 : 1.1));
+        const healthRatio = (asteroid.maxHealth ?? 1) > 0
+          ? clamp((asteroid.health ?? 1) / (asteroid.maxHealth ?? 1), 0, 1) : 1;
+        const entityType = asteroid.entityType === "mine" ? 1 : asteroid.entityType === "boss" ? 2 : 0;
+
+        this._asteroid3dInstanceData[idx + 0] = asteroid.x ?? 0;
+        this._asteroid3dInstanceData[idx + 1] = asteroid.y ?? 0;
+        this._asteroid3dInstanceData[idx + 2] = size;
+        this._asteroid3dInstanceData[idx + 3] = asteroid.tumbleX ?? asteroid.rotation ?? 0;
+        this._asteroid3dInstanceData[idx + 4] = asteroid.tumbleY ?? 0;
+        this._asteroid3dInstanceData[idx + 5] = asteroid.tumbleZ ?? asteroid.rotation ?? 0;
+        this._asteroid3dInstanceData[idx + 6] = color[0];
+        this._asteroid3dInstanceData[idx + 7] = color[1];
+        this._asteroid3dInstanceData[idx + 8] = color[2];
+        this._asteroid3dInstanceData[idx + 9] = asteroid.entityType === "mine" ? 0.88 : 0.82;
+        this._asteroid3dInstanceData[idx + 10] = healthRatio;
+        this._asteroid3dInstanceData[idx + 11] = entityType;
+        total++;
+      }
+    }
+    return total;
+  }
+
+  drawAsteroid3dBatches(state) {
+    const totalCount = this.packAsteroid3dInstances(state.asteroids);
+    if (totalCount <= 0 || !this._asteroid3dMeshes) return;
+
+    const { gl } = this;
+    this.useProgram(this._asteroid3dProgram);
+    this.setAdditiveBlend();
+    gl.uniformMatrix3fv(this._asteroid3dProgram.uniforms.uProjection, false, this._projectionMatrix);
+    gl.uniform1f(this._asteroid3dProgram.uniforms.uTime, this.time);
+
+    // Upload all instance data to shared buffer
+    gl.bindBuffer(gl.ARRAY_BUFFER, this._asteroid3dInstanceBuffer);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0,
+      this._asteroid3dInstanceData.subarray(0, totalCount * ASTEROID_3D_INSTANCE_STRIDE));
+
+    // Draw each mesh variant bin
+    for (let v = 0; v < ASTEROID_MESH_VARIANTS; v++) {
+      const bin = this._asteroid3dBinOffsets[v];
+      if (bin.count <= 0) continue;
+
+      const mesh = this._asteroid3dMeshes[v];
+      gl.bindVertexArray(mesh.vao);
+
+      // Re-bind instance attribs with byte offset for this bin
+      gl.bindBuffer(gl.ARRAY_BUFFER, this._asteroid3dInstanceBuffer);
+      const byteOffset = bin.offset * ASTEROID_3D_INSTANCE_STRIDE * 4;
+      const stride = ASTEROID_3D_INSTANCE_STRIDE * 4;
+      gl.vertexAttribPointer(3, 2, gl.FLOAT, false, stride, byteOffset);
+      gl.vertexAttribPointer(4, 1, gl.FLOAT, false, stride, byteOffset + 8);
+      gl.vertexAttribPointer(5, 3, gl.FLOAT, false, stride, byteOffset + 12);
+      gl.vertexAttribPointer(6, 4, gl.FLOAT, false, stride, byteOffset + 24);
+      gl.vertexAttribPointer(7, 1, gl.FLOAT, false, stride, byteOffset + 40);
+      gl.vertexAttribPointer(8, 1, gl.FLOAT, false, stride, byteOffset + 44);
+
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, mesh.vertexCount, bin.count);
+      this.trackDrawCall();
+    }
+    gl.bindVertexArray(null);
   }
 
   _drawParticles(state) {

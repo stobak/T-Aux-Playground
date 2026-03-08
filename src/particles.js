@@ -4,10 +4,12 @@ export const SHAPE_GLOW = 0;
 export const SHAPE_STREAK = 1;
 export const SHAPE_RING = 2;
 export const SHAPE_DIAMOND = 3;
+export const SHAPE_CHUNK = 4;
+export const SHAPE_SPARK = 5;
 
-const DEFAULT_MAX_PARTICLES = 350;
+const DEFAULT_MAX_PARTICLES = 800;
 const GPU_INSTANCE_STRIDE = 12;
-const GPU_BUFFER_CAPACITY = 350;
+const GPU_BUFFER_CAPACITY = 800;
 
 const VOID_NEON_PALETTE = Object.freeze({
   primaryCyan: "#00F0FF",
@@ -598,6 +600,69 @@ export class ParticleSystem {
       })
     );
 
+    return particles;
+  }
+
+  spawnDebris(x = 0, y = 0, options = {}) {
+    const count = options.count ?? 8;
+    const speed = options.speed ?? 260;
+    const color = options.color ?? VOID_NEON_PALETTE.comboMagenta;
+    const particles = [];
+
+    for (let i = 0; i < count; i++) {
+      const angle = (i / count) * TAU + randomBetween(-0.4, 0.4);
+      const velocity = randomBetween(speed * 0.3, speed);
+      const life = randomBetween(0.6, 1.8);
+      particles.push(
+        this.addParticle({
+          x: x + Math.cos(angle) * randomBetween(0, 8),
+          y: y + Math.sin(angle) * randomBetween(0, 8),
+          vx: Math.cos(angle) * velocity,
+          vy: Math.sin(angle) * velocity,
+          size: randomBetween(3.0, 8.0),
+          grow: randomBetween(-3.0, -0.5),
+          life,
+          maxLife: life,
+          drag: 0.92,
+          color,
+          glowColor: color,
+          glow: randomBetween(8, 18),
+          shape: SHAPE_CHUNK,
+          spin: randomBetween(-12, 12),
+        })
+      );
+    }
+    return particles;
+  }
+
+  spawnImpactSparks(x = 0, y = 0, options = {}) {
+    const count = options.count ?? 6;
+    const speed = options.speed ?? 400;
+    const particles = [];
+
+    for (let i = 0; i < count; i++) {
+      const angle = randomBetween(0, TAU);
+      const velocity = randomBetween(speed * 0.5, speed);
+      const life = randomBetween(0.08, 0.25);
+      particles.push(
+        this.addParticle({
+          x,
+          y,
+          vx: Math.cos(angle) * velocity,
+          vy: Math.sin(angle) * velocity,
+          size: randomBetween(1.5, 3.0),
+          grow: -4,
+          life,
+          maxLife: life,
+          drag: 0.85,
+          color: VOID_NEON_PALETTE.textHigh,
+          glowColor: VOID_NEON_PALETTE.primaryCyan,
+          glow: 12,
+          shape: SHAPE_SPARK,
+          spin: 0,
+        })
+      );
+    }
     return particles;
   }
 

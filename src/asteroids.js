@@ -182,12 +182,25 @@ export class Asteroid extends Entity {
     );
     this.vx = (options.vx ?? velocity.vx) * speedMultiplier;
     this.vy = (options.vy ?? velocity.vy) * speedMultiplier;
+
+    // 3D tumble rotation (visual only)
+    this.meshVariant = options.meshVariant ?? Math.floor(Math.random() * 5);
+    this.tumbleX = options.tumbleX ?? randomRange(0, FULL_TURN);
+    this.tumbleY = options.tumbleY ?? randomRange(0, FULL_TURN);
+    this.tumbleZ = this.rotation;
+    const tumbleScale = size === "large" ? 0.6 : size === "small" ? 1.5 : 1.0;
+    this.tumbleSpeedX = options.tumbleSpeedX ?? createSpin(-0.5, 0.5) * tumbleScale;
+    this.tumbleSpeedY = options.tumbleSpeedY ?? createSpin(-0.7, 0.7) * tumbleScale;
+    this.tumbleSpeedZ = this.rotationSpeed;
   }
 
   update(dt) {
     this.x += this.vx * dt;
     this.y += this.vy * dt;
     this.rotation += this.rotationSpeed * dt;
+    this.tumbleX += this.tumbleSpeedX * dt;
+    this.tumbleY += this.tumbleSpeedY * dt;
+    this.tumbleZ += this.tumbleSpeedZ * dt;
   }
 
   hit(amount = 1) {
@@ -300,10 +313,22 @@ export class Mine extends Entity {
     this.pulseTime = options.pulseTime ?? randomRange(0, FULL_TURN);
     this.vertices = createRegularVertices(this.radius, 16);
     this.wrap = options.wrap ?? false;
+
+    // 3D tumble (visual only)
+    this.meshVariant = options.meshVariant ?? Math.floor(Math.random() * 5);
+    this.tumbleX = options.tumbleX ?? randomRange(0, FULL_TURN);
+    this.tumbleY = options.tumbleY ?? randomRange(0, FULL_TURN);
+    this.tumbleZ = this.rotation;
+    this.tumbleSpeedX = options.tumbleSpeedX ?? createSpin(-0.3, 0.3);
+    this.tumbleSpeedY = options.tumbleSpeedY ?? createSpin(-0.3, 0.3);
+    this.tumbleSpeedZ = this.rotationSpeed;
   }
 
   update(dt) {
     this.rotation += this.rotationSpeed * dt;
+    this.tumbleX += this.tumbleSpeedX * dt;
+    this.tumbleY += this.tumbleSpeedY * dt;
+    this.tumbleZ += this.tumbleSpeedZ * dt;
     this.pulseTime += dt;
     this.radius = this.baseRadius * (1 + (Math.sin(this.pulseTime * FULL_TURN * this.pulseFrequency) * 0.12));
     this.vertices = createRegularVertices(this.radius, 16);
@@ -375,12 +400,24 @@ export class Boss extends Entity {
     this.bulletSpeed = options.bulletSpeed ?? DEFAULT_BOSS_BULLET_SPEED;
     this.bulletDamage = options.bulletDamage ?? DEFAULT_BOSS_BULLET_DAMAGE;
     this.bulletLifetime = options.bulletLifetime ?? DEFAULT_BOSS_BULLET_LIFETIME;
+
+    // 3D tumble (visual only — slow, ominous)
+    this.meshVariant = options.meshVariant ?? Math.floor(Math.random() * 5);
+    this.tumbleX = options.tumbleX ?? randomRange(0, FULL_TURN);
+    this.tumbleY = options.tumbleY ?? randomRange(0, FULL_TURN);
+    this.tumbleZ = this.rotation;
+    this.tumbleSpeedX = options.tumbleSpeedX ?? createSpin(-0.15, 0.15);
+    this.tumbleSpeedY = options.tumbleSpeedY ?? createSpin(-0.15, 0.15);
+    this.tumbleSpeedZ = this.rotationSpeed;
   }
 
   update(dt) {
     this.x += this.vx * dt;
     this.y += this.vy * dt;
     this.rotation += this.rotationSpeed * dt;
+    this.tumbleX += this.tumbleSpeedX * dt;
+    this.tumbleY += this.tumbleSpeedY * dt;
+    this.tumbleZ += this.tumbleSpeedZ * dt;
     this.fireCooldown = Math.max(0, this.fireCooldown - dt);
 
     if (this.fireCooldown > 0 || !this.active) {

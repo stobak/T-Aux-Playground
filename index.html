@@ -1130,9 +1130,18 @@
 
             if (typeof particles.spawnExplosion === "function") {
               particles.spawnExplosion(asteroid.x, asteroid.y, {
-                count: 16 + Math.round(asteroid.radius ?? 20),
+                count: 24 + Math.round(asteroid.radius ?? 20),
                 radius: asteroid.radius ?? 20,
-                speed: 200,
+                speed: 280,
+              });
+            }
+
+            if (typeof particles.spawnDebris === "function") {
+              const ASTEROID_COLOR_MAP = { large: "#FF00FF", medium: "#FFD700", small: "#00F0FF", mine: "#FF3E3E", boss: "#F0F9FF" };
+              particles.spawnDebris(asteroid.x, asteroid.y, {
+                count: isLargeAsteroid(asteroid) ? 12 : 6,
+                speed: 220,
+                color: ASTEROID_COLOR_MAP[asteroid.size] ?? "#FF00FF",
               });
             }
 
@@ -1166,6 +1175,9 @@
 
             if (typeof particles.spawnExplosion === "function") {
               particles.spawnExplosion(bx, by, { count: 14, radius: 5, speed: 220 });
+            }
+            if (typeof particles.spawnImpactSparks === "function") {
+              particles.spawnImpactSparks(bx, by, { count: 8, speed: 350 });
             }
           }
 
