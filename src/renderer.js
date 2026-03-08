@@ -24,8 +24,8 @@ const GRID_SPACING = 64;
 const GRID_PULL_RADIUS = 160;
 const GRID_MAX_ENTITIES = 64;
 const GRID_MAX_RIPPLES = 16;
-const GRID_RIPPLE_AMPLITUDE = 70;
-const GRID_RIPPLE_DURATION = 1.0;
+const GRID_RIPPLE_AMPLITUDE = 120;
+const GRID_RIPPLE_DURATION = 1.4;
 const GRID_RIPPLE_FREQUENCY = 0.08;
 
 const STAR_COUNT = 220;
@@ -322,11 +322,19 @@ class Renderer {
     this._particleProgram = null;
     this._bloomProgram = null;
     this._postProgram = null;
+    this._gridProgram = null;
+
+    this.gridTuning = {
+      warpStrength: 0.06,
+      rippleStrength: 1.8,
+      gridAlpha: 0.115,
+      haloStrength: 0.49,
+      lineWidth: 1,
+      dotScale: 2,
+      stressGlow: 8,
+    };
     this._fullScreenVao = null;
     this._fullScreenVbo = null;
-    this._gridVao = null;
-    this._gridVbo = null;
-    this._gridVertexCount = 0;
     this._starVao = null;
     this._starVbo = null;
     this._starCount = 0;
@@ -359,7 +367,6 @@ class Renderer {
       this.createPrograms();
       this.createFullScreenGeometry();
       this.createSpriteGeometry();
-      this.createGridGeometry();
       this.createStarfieldGeometry();
       this.createInstanceBuffers();
       this.resize(this.width, this.height);
@@ -569,10 +576,6 @@ class Renderer {
       uniform mat3 uProjection;
       uniform vec2 uResolution;
       uniform vec2 uBackgroundOffset;
-      uniform int uEntityCount;
-      uniform vec4 uEntityData[64];
-      uniform int uRippleCount;
-      uniform vec4 uRippleData[16];
       uniform float uTime;
 
       out float vAlpha;
@@ -593,53 +596,6 @@ class Renderer {
         vAlpha = 0.0;
         vBrightness = aBrightness;
         vec2 world = aPosition;
-
-        if (uMode == 2) {
-          float influence = 0.15;
-          vec2 displaced = world;
-
-          for (int index = 0; index < 64; index += 1) {
-            if (index >= uEntityCount) {
-              break;
-            }
-
-            vec4 entity = uEntityData[index];
-            vec2 delta = world - entity.xy;
-            float dist = length(delta);
-            float radius = max(entity.z, 1.0);
-            if (dist < radius) {
-              float falloff = 1.0 - smoothstep(0.0, radius, dist);
-              vec2 direction = dist > 0.001 ? normalize(delta) : vec2(0.0, -1.0);
-              displaced += direction * falloff * entity.w * 32.0;
-              influence = max(influence, falloff * (0.25 + entity.w * 0.75));
-            }
-          }
-
-          for (int index = 0; index < 16; index += 1) {
-            if (index >= uRippleCount) {
-              break;
-            }
-
-            vec4 ripple = uRippleData[index];
-            vec2 delta = world - ripple.xy;
-            float dist = length(delta);
-            float progress = ripple.w;
-            if (progress <= 1.0) {
-              float envelope = exp(-progress * 2.4);
-              float wave = sin(dist * 0.08 - progress * 10.0) * envelope;
-              float range = smoothstep(350.0, 0.0, dist);
-              vec2 direction = dist > 0.001 ? normalize(delta) : vec2(1.0, 0.0);
-              displaced += direction * wave * ripple.z * 0.65 * range;
-              influence = max(influence, abs(wave) * range * 0.85);
-            }
-          }
-
-          vec3 clip = uProjection * vec3(displaced, 1.0);
-          gl_Position = vec4(clip.xy, 0.0, 1.0);
-          gl_PointSize = 1.0;
-          vAlpha = influence;
-          return;
-        }
 
         vec2 span = uResolution + vec2(160.0);
         vec2 offset = vec2(
@@ -665,20 +621,10 @@ class Renderer {
       uniform vec4 uColorB;
       uniform vec4 uNebulaA;
       uniform vec4 uNebulaB;
-      uniform vec4 uGridBase;
-      uniform vec4 uGridAccent;
 
       out vec4 outColor;
 
       void main() {
-        if (vMode == 2) {
-          float t = clamp(vAlpha * 1.5, 0.0, 1.0);
-          vec3 color = mix(uGridAccent.rgb * 0.35, uGridAccent.rgb, t);
-          float alpha = clamp(0.15 + vAlpha * 0.6, 0.1, 0.75);
-          outColor = vec4(color * alpha, alpha);
-          return;
-        }
-
         vec2 local = gl_PointCoord * 2.0 - 1.0;
         float dist = length(local);
 
@@ -913,6 +859,147 @@ class Renderer {
       }
       `
     );
+
+    this._gridProgram = this.createProgram(
+      "grid",
+      `#version 300 es
+      precision highp float;
+
+      layout(location = 0) in vec2 aPosition;
+      layout(location = 1) in vec2 aUv;
+
+      out vec2 vUv;
+
+      void main() {
+        gl_Position = vec4(aPosition, 0.0, 1.0);
+        vUv = aUv;
+      }
+      `,
+      `#version 300 es
+      precision highp float;
+
+      in vec2 vUv;
+
+      uniform vec2 uResolution;
+      uniform float uTime;
+      uniform float uGridSpacing;
+      uniform int uEntityCount;
+      uniform vec4 uEntityData[64];
+      uniform int uRippleCount;
+      uniform vec4 uRippleData[16];
+      uniform vec4 uGridAccent;
+
+      // Tunable parameters (driven by debug panel)
+      uniform float uWarpStrength;     // entity displacement multiplier
+      uniform float uRippleStrength;   // ripple displacement multiplier
+      uniform float uGridAlpha;        // base grid opacity
+      uniform float uHaloStrength;     // entity center fade strength
+      uniform float uLineWidth;        // base line thickness
+      uniform float uDotScale;         // intersection dot size
+      uniform float uStressGlow;       // how much lines brighten under stress
+
+      out vec4 outColor;
+
+      void main() {
+        // Flip Y: UV has Y=0 at bottom (OpenGL), game world has Y=0 at top
+        vec2 world = vec2(vUv.x, 1.0 - vUv.y) * uResolution;
+        float influence = 0.0;
+        vec2 displacement = vec2(0.0);
+        float proximity = 0.0;
+
+        // --- Entity displacement (gravity wells) ---
+        for (int i = 0; i < 64; i++) {
+          if (i >= uEntityCount) break;
+          vec4 entity = uEntityData[i];
+          vec2 delta = world - entity.xy;
+          float dist = length(delta);
+          float radius = max(entity.z, 1.0);
+          if (dist < radius) {
+            float t = dist / radius;
+            // Steep cubic falloff — GW3-style heavy pull near center
+            float falloff = (1.0 - t) * (1.0 - t) * (1.0 + 2.0 * t);
+            vec2 dir = dist > 0.001 ? normalize(delta) : vec2(0.0, -1.0);
+            // Displacement proportional to entity size, intensity, and warp strength
+            displacement += dir * falloff * entity.w * radius * uWarpStrength;
+            influence = max(influence, falloff * entity.w);
+            // Track proximity to entity centers for halo (wide, strong fade)
+            float closeness = 1.0 - t;
+            proximity = max(proximity, closeness * closeness * closeness * entity.w);
+          }
+        }
+
+        // --- Ripple displacement (shockwaves — GW3 tearing effect) ---
+        for (int i = 0; i < 16; i++) {
+          if (i >= uRippleCount) break;
+          vec4 ripple = uRippleData[i];
+          vec2 delta = world - ripple.xy;
+          float dist = length(delta);
+          float progress = ripple.w;
+          if (progress <= 1.0) {
+            // Expanding ring — single violent wavefront
+            float waveSpeed = 500.0;
+            float waveRadius = progress * waveSpeed;
+            float ringWidth = 60.0 + progress * 40.0;
+            float ringDist = abs(dist - waveRadius);
+            float ring = exp(-ringDist * ringDist / (ringWidth * ringWidth));
+            // Decay over time but start VERY strong
+            float envelope = (1.0 - progress * progress) * 1.5;
+            float wave = ring * envelope;
+            // Push outward along the ring
+            vec2 dir = dist > 0.001 ? normalize(delta) : vec2(1.0, 0.0);
+            displacement += dir * wave * ripple.z * uRippleStrength;
+            influence = max(influence, wave * 0.9);
+          }
+        }
+
+        // --- Apply displacement ---
+        vec2 displaced = world + displacement;
+
+        // --- Procedural grid ---
+        float spacing = uGridSpacing;
+        vec2 cell = displaced / spacing;
+        vec2 f = fract(cell);
+
+        // Distance to nearest grid line (in pixels)
+        float dx = min(f.x, 1.0 - f.x) * spacing;
+        float dy = min(f.y, 1.0 - f.y) * spacing;
+
+        // Line width: thicker at rest for visibility, even thicker under stress
+        float lineW = uLineWidth + influence * (uLineWidth * 2.0);
+
+        // Anti-aliased grid lines
+        float aaWidth = 1.2;
+        float lineX = 1.0 - smoothstep(lineW - aaWidth, lineW + aaWidth, dx);
+        float lineY = 1.0 - smoothstep(lineW - aaWidth, lineW + aaWidth, dy);
+        float grid = max(lineX, lineY);
+
+        // --- Intersection dots (GW3 signature — bright nodes) ---
+        float dotRadius = uDotScale + influence * (uDotScale * 1.3);
+        float dotDist = length(vec2(dx, dy));
+        float dot = 1.0 - smoothstep(dotRadius - 1.2, dotRadius + 1.2, dotDist);
+        grid = max(grid, dot * 1.2);
+
+        if (grid < 0.005) discard;
+
+        // --- Stress coloring ---
+        float stressT = clamp(influence * uStressGlow, 0.0, 1.0);
+        vec3 dimColor = uGridAccent.rgb * 0.4;
+        vec3 hotColor = mix(uGridAccent.rgb, vec3(1.0), stressT * 0.4);
+        vec3 color = mix(dimColor, hotColor, stressT);
+
+        // --- Alpha: driven by uGridAlpha uniform ---
+        float alpha = grid * (uGridAlpha + influence * uGridAlpha * 4.0);
+        alpha = clamp(alpha, 0.0, 0.85);
+
+        // --- Halo: fade near entity centers ---
+        float halo = 1.0 - proximity * uHaloStrength;
+        alpha *= halo;
+
+        // Premultiplied alpha output
+        outColor = vec4(color * alpha, alpha);
+      }
+      `
+    );
   }
 
   createProgram(label, vertexSource, fragmentSource) {
@@ -1024,48 +1111,6 @@ class Renderer {
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
   }
 
-  createGridGeometry() {
-    if (!this.gl) {
-      return;
-    }
-
-    const { gl } = this;
-    const vertices = [];
-    const columns = Math.ceil(this.width / GRID_SPACING) + 4;
-    const rows = Math.ceil(this.height / GRID_SPACING) + 4;
-    const xStart = -GRID_SPACING * 2;
-    const yStart = -GRID_SPACING * 2;
-    const xEnd = this.width + GRID_SPACING * 2;
-    const yEnd = this.height + GRID_SPACING * 2;
-
-    for (let column = 0; column < columns; column += 1) {
-      const x = xStart + column * GRID_SPACING;
-      vertices.push(x, yStart, x, yEnd);
-    }
-
-    for (let row = 0; row < rows; row += 1) {
-      const y = yStart + row * GRID_SPACING;
-      vertices.push(xStart, y, xEnd, y);
-    }
-
-    const data = new Float32Array(vertices);
-    this._gridVertexCount = data.length / 2;
-
-    if (!this._gridVao) {
-      this._gridVao = gl.createVertexArray();
-      this._gridVbo = gl.createBuffer();
-    }
-
-    gl.bindVertexArray(this._gridVao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this._gridVbo);
-    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
-    gl.disableVertexAttribArray(1);
-    gl.disableVertexAttribArray(2);
-    gl.disableVertexAttribArray(3);
-    gl.bindVertexArray(null);
-  }
 
   createStarfieldGeometry() {
     if (!this.gl) {
@@ -1245,7 +1290,6 @@ class Renderer {
       this.gl.viewport(0, 0, this.width, this.height);
       this._currentViewportWidth = this.width;
       this._currentViewportHeight = this.height;
-      this.createGridGeometry();
       this.createStarfieldGeometry();
       this.recreateFramebuffers();
     });
@@ -1733,17 +1777,11 @@ class Renderer {
     gl.uniformMatrix3fv(this._backgroundProgram.uniforms.uProjection, false, this._projectionMatrix);
     gl.uniform2f(this._backgroundProgram.uniforms.uResolution, this.width, this.height);
     gl.uniform2fv(this._backgroundProgram.uniforms.uBackgroundOffset, this._backgroundOffset);
-    gl.uniform1i(this._backgroundProgram.uniforms.uEntityCount, 0);
-    gl.uniform4fv(this._backgroundProgram.uniforms.uEntityData, this._gridEntityData);
-    gl.uniform1i(this._backgroundProgram.uniforms.uRippleCount, 0);
-    gl.uniform4fv(this._backgroundProgram.uniforms.uRippleData, this._gridRippleData);
     gl.uniform1f(this._backgroundProgram.uniforms.uTime, this.time);
     gl.uniform4fv(this._backgroundProgram.uniforms.uColorA, this.paletteFloat.textLow);
     gl.uniform4fv(this._backgroundProgram.uniforms.uColorB, this.paletteFloat.textHigh);
     gl.uniform4fv(this._backgroundProgram.uniforms.uNebulaA, this.paletteFloat.bgPanel);
     gl.uniform4fv(this._backgroundProgram.uniforms.uNebulaB, this.paletteFloat.primaryCyan);
-    gl.uniform4fv(this._backgroundProgram.uniforms.uGridBase, this.paletteFloat.secondaryMuted);
-    gl.uniform4fv(this._backgroundProgram.uniforms.uGridAccent, this.paletteFloat.primaryCyan);
 
     gl.uniform1i(this._backgroundProgram.uniforms.uMode, 1);
     gl.bindVertexArray(this._nebulaVao);
@@ -1761,27 +1799,31 @@ class Renderer {
     const entityCount = this.packGridEntities(state);
     const rippleCount = this.packGridRipples();
 
-    this.useProgram(this._backgroundProgram);
+    this.useProgram(this._gridProgram);
     this.setAlphaBlend();
-    gl.uniform1i(this._backgroundProgram.uniforms.uMode, 2);
-    gl.uniformMatrix3fv(this._backgroundProgram.uniforms.uProjection, false, this._projectionMatrix);
-    gl.uniform2f(this._backgroundProgram.uniforms.uResolution, this.width, this.height);
-    gl.uniform2f(this._backgroundProgram.uniforms.uBackgroundOffset, 0, 0);
-    gl.uniform1i(this._backgroundProgram.uniforms.uEntityCount, entityCount);
-    gl.uniform4fv(this._backgroundProgram.uniforms.uEntityData, this._gridEntityData);
-    gl.uniform1i(this._backgroundProgram.uniforms.uRippleCount, rippleCount);
-    gl.uniform4fv(this._backgroundProgram.uniforms.uRippleData, this._gridRippleData);
-    gl.uniform1f(this._backgroundProgram.uniforms.uTime, this.time);
-    gl.uniform4fv(this._backgroundProgram.uniforms.uColorA, this.paletteFloat.textLow);
-    gl.uniform4fv(this._backgroundProgram.uniforms.uColorB, this.paletteFloat.textHigh);
-    gl.uniform4fv(this._backgroundProgram.uniforms.uNebulaA, this.paletteFloat.bgPanel);
-    gl.uniform4fv(this._backgroundProgram.uniforms.uNebulaB, this.paletteFloat.primaryCyan);
-    gl.uniform4fv(this._backgroundProgram.uniforms.uGridBase, this.paletteFloat.secondaryMuted);
-    gl.uniform4fv(this._backgroundProgram.uniforms.uGridAccent, this.paletteFloat.primaryCyan);
 
-    gl.bindVertexArray(this._gridVao);
-    gl.drawArrays(gl.LINES, 0, this._gridVertexCount);
+    gl.uniform2f(this._gridProgram.uniforms.uResolution, this.width, this.height);
+    gl.uniform1f(this._gridProgram.uniforms.uTime, this.time);
+    gl.uniform1f(this._gridProgram.uniforms.uGridSpacing, GRID_SPACING);
+    gl.uniform1i(this._gridProgram.uniforms.uEntityCount, entityCount);
+    gl.uniform4fv(this._gridProgram.uniforms.uEntityData, this._gridEntityData);
+    gl.uniform1i(this._gridProgram.uniforms.uRippleCount, rippleCount);
+    gl.uniform4fv(this._gridProgram.uniforms.uRippleData, this._gridRippleData);
+    gl.uniform4fv(this._gridProgram.uniforms.uGridAccent, this.paletteFloat.primaryCyan);
+
+    const gt = this.gridTuning;
+    gl.uniform1f(this._gridProgram.uniforms.uWarpStrength, gt.warpStrength);
+    gl.uniform1f(this._gridProgram.uniforms.uRippleStrength, gt.rippleStrength);
+    gl.uniform1f(this._gridProgram.uniforms.uGridAlpha, gt.gridAlpha);
+    gl.uniform1f(this._gridProgram.uniforms.uHaloStrength, gt.haloStrength);
+    gl.uniform1f(this._gridProgram.uniforms.uLineWidth, gt.lineWidth);
+    gl.uniform1f(this._gridProgram.uniforms.uDotScale, gt.dotScale);
+    gl.uniform1f(this._gridProgram.uniforms.uStressGlow, gt.stressGlow);
+
+    gl.bindVertexArray(this._fullScreenVao);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
     this.trackDrawCall();
+    gl.bindVertexArray(null);
   }
 
   packGridEntities(state) {
@@ -1793,7 +1835,7 @@ class Renderer {
       candidates.push({
         x: ship.x,
         y: ship.y,
-        radius: Math.max(GRID_PULL_RADIUS * 0.75, (ship.radius ?? 16) * 7),
+        radius: Math.max(GRID_PULL_RADIUS * 1.5, (ship.radius ?? 16) * 14),
         intensity: 1.0,
       });
     }
@@ -1804,18 +1846,15 @@ class Renderer {
       }
 
       const radius = asteroid.radius ?? 18;
+      const isLarge = asteroid.size === "large" || asteroid.entityType === "boss";
+      const isMedium = asteroid.size === "medium";
       candidates.push({
         x: asteroid.x ?? 0,
         y: asteroid.y ?? 0,
-        radius: clamp(radius * 4.6, 80, 260),
-        intensity:
-          asteroid.size === "large" || asteroid.entityType === "boss"
-            ? 1
-            : asteroid.size === "medium"
-              ? 0.82
-              : asteroid.size === "mine"
-                ? 0.9
-                : 0.62,
+        radius: isLarge ? clamp(radius * 8, 200, 400)
+              : isMedium ? clamp(radius * 5, 120, 250)
+              : clamp(radius * 3, 60, 140),
+        intensity: isLarge ? 1.0 : isMedium ? 0.6 : 0.25,
       });
     }
 
@@ -1827,8 +1866,8 @@ class Renderer {
       candidates.push({
         x: crystal.x ?? 0,
         y: crystal.y ?? 0,
-        radius: 72,
-        intensity: 0.28,
+        radius: 50,
+        intensity: 0.12,
       });
     }
 

@@ -697,6 +697,7 @@
           explosionSoft: "#ffd700",
         },
       });
+      canvas.__renderer = renderer;
       if (renderer?.gl == null) {
         console.warn("WebGL 2 not supported, falling back to Canvas 2D");
       }
@@ -1785,7 +1786,13 @@
           if (e.key === "`" || e.code === "Backquote") {
             e.preventDefault();
             e.stopPropagation();
-            panel.style.display = panel.style.display === "none" ? "block" : "none";
+            const show = panel.style.display === "none";
+            panel.style.display = show ? "block" : "none";
+            const gtPanel = document.getElementById("grid-tuning");
+            if (gtPanel) {
+              gtPanel.style.display = show ? "block" : "none";
+              if (show && gtPanel.__sync) gtPanel.__sync();
+            }
           }
         }, true);
 
@@ -1893,6 +1900,121 @@
           ].join("<br>");
         }, 250);
       })();
+    </script>
+
+    <!-- Grid Tuning Panel — toggle with backtick (`) key -->
+    <div id="grid-tuning" style="
+      display: none;
+      position: fixed;
+      bottom: 12px;
+      right: 12px;
+      width: 320px;
+      background: rgba(2, 4, 8, 0.92);
+      border: 1px solid #00F0FF44;
+      border-radius: 8px;
+      padding: 14px 16px;
+      font-family: 'Inter', monospace;
+      font-size: 12px;
+      color: #6B8BA4;
+      z-index: 9999;
+      backdrop-filter: blur(8px);
+      pointer-events: auto;
+      user-select: none;
+    ">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; border-bottom:1px solid #00F0FF22; padding-bottom:8px;">
+        <span style="color:#00F0FF; font-weight:700; font-size:13px; letter-spacing:1px;">GRID TUNING</span>
+        <span style="color:#6B8BA4; font-size:10px;">` to toggle</span>
+      </div>
+      <div id="gt-sliders"></div>
+      <div style="margin-top:10px; border-top:1px solid #00F0FF22; padding-top:8px;">
+        <button id="gt-copy" style="
+          background:#00F0FF22; color:#00F0FF; border:1px solid #00F0FF44;
+          border-radius:4px; padding:5px 12px; cursor:pointer; font-size:11px;
+          font-family:inherit; letter-spacing:0.5px;
+        ">COPY VALUES TO CLIPBOARD</button>
+      </div>
+    </div>
+
+    <script>
+    (function() {
+      const panel = document.getElementById("grid-tuning");
+      const container = document.getElementById("gt-sliders");
+      const copyBtn = document.getElementById("gt-copy");
+
+      const sliders = [
+        { key: "warpStrength",   label: "Warp Strength",    min: 0, max: 1.5,  step: 0.01 },
+        { key: "rippleStrength", label: "Ripple Strength",  min: 0, max: 5.0,  step: 0.1  },
+        { key: "gridAlpha",     label: "Grid Opacity",      min: 0, max: 0.5,  step: 0.005 },
+        { key: "haloStrength",  label: "Halo Strength",     min: 0, max: 1.0,  step: 0.01 },
+        { key: "lineWidth",    label: "Line Width",         min: 0.2, max: 4.0, step: 0.1 },
+        { key: "dotScale",     label: "Dot Size",           min: 0, max: 8.0,  step: 0.1  },
+        { key: "stressGlow",   label: "Stress Glow",        min: 0, max: 8.0,  step: 0.1  },
+      ];
+
+      function getRenderer() {
+        const canvas = document.getElementById("game");
+        return canvas?.__renderer || window.__renderer || null;
+      }
+
+      sliders.forEach(s => {
+        const row = document.createElement("div");
+        row.style.cssText = "display:flex; align-items:center; gap:8px; margin-bottom:6px;";
+
+        const label = document.createElement("span");
+        label.style.cssText = "width:110px; flex-shrink:0; color:#6B8BA4;";
+        label.textContent = s.label;
+
+        const input = document.createElement("input");
+        input.type = "range";
+        input.min = s.min;
+        input.max = s.max;
+        input.step = s.step;
+        input.style.cssText = "flex:1; accent-color:#00F0FF; height:4px;";
+        input.id = "gt-" + s.key;
+
+        const val = document.createElement("span");
+        val.style.cssText = "width:44px; text-align:right; color:#00F0FF; font-variant-numeric:tabular-nums; font-size:11px;";
+        val.id = "gt-val-" + s.key;
+
+        row.appendChild(label);
+        row.appendChild(input);
+        row.appendChild(val);
+        container.appendChild(row);
+
+        input.addEventListener("input", () => {
+          const v = parseFloat(input.value);
+          val.textContent = v.toFixed(s.step < 0.01 ? 3 : s.step < 0.1 ? 2 : 1);
+          const r = getRenderer();
+          if (r?.gridTuning) r.gridTuning[s.key] = v;
+        });
+      });
+
+      function syncFromRenderer() {
+        const r = getRenderer();
+        if (!r?.gridTuning) return;
+        sliders.forEach(s => {
+          const input = document.getElementById("gt-" + s.key);
+          const val = document.getElementById("gt-val-" + s.key);
+          if (input && val) {
+            input.value = r.gridTuning[s.key];
+            val.textContent = r.gridTuning[s.key].toFixed(s.step < 0.01 ? 3 : s.step < 0.1 ? 2 : 1);
+          }
+        });
+      }
+
+      copyBtn.addEventListener("click", () => {
+        const r = getRenderer();
+        if (!r?.gridTuning) return;
+        const text = JSON.stringify(r.gridTuning, null, 2);
+        navigator.clipboard.writeText(text).then(() => {
+          copyBtn.textContent = "COPIED!";
+          setTimeout(() => { copyBtn.textContent = "COPY VALUES TO CLIPBOARD"; }, 1500);
+        });
+      });
+
+      // Expose sync so the main debug panel toggle can call it
+      panel.__sync = syncFromRenderer;
+    })();
     </script>
 
   </body>
